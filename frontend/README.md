@@ -7,11 +7,20 @@ just demo            # disposable Yaci, REST API, demo signing and web workspace
 just web             # browser wallet mode against an independently started API
 just test-web        # frontend unit and component tests
 just test-demo       # component interaction against real HTTP and Yaci
+just test-browser    # real Chromium against the isolated Yaci demo
 just build           # includes the production frontend bundle
 just test            # full regression, including the local demo suite
 ```
 
 `just demo` prints the loopback URL, normally `http://127.0.0.1:5173`. It waits for the native ARM64 chain and indexer, creates two disposable identities, and issues `DEV-WEB-MOCK-USD` with six display decimals. Ctrl+C stops the frontend, API and signer and removes the task's Docker cluster. A demo restart creates a fresh chain and asset. `GAUCHOBOND_WEB_PORT` can select another local port for the consolidated demo. Stop any running workspace Vite server before running `just test-demo` or `just test`.
+
+For the one-port SSH walkthrough and the full renter and provider demo, see [Manual inspection](MANUAL-DEMO.md).
+
+## Browser verification on ARM64 Ubuntu
+
+Run `just install-browser` to install the pinned Playwright Chromium headless shell inside the frontend's ignored `node_modules` directory. On the minimal Ubuntu VM, run `just install-browser-runtime` to extract the missing official Ubuntu libraries and Liberation fonts inside `frontend/.browser-runtime` without a system install. This recipe uses the VM's configured free Ubuntu archives. The browser suite loads those libraries and fonts only for its test process.
+
+Run `just test-browser` with the interactive demo stopped. One worker runs the desktop and mobile browser flows on disposable Yaci wallets. Screenshot output goes to `frontend/test-results/browser/screenshots`. The [published browser evidence](evidence/browser/README.md) includes screenshots and transaction IDs from the verified run. `just test` runs the existing regression separately and needs neither the browser binary nor the Ubuntu runtime bundle.
 
 ## Walkthrough
 
