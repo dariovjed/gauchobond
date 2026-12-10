@@ -31,6 +31,13 @@ api: _install
 test-api: _install
     npm run --silent test -- src/api.test.ts
 
+preprod-identities: _install
+    node_modules/.bin/tsx scripts/preprod-identities.ts
+
+preprod mode: _install
+    npm run --silent bundle-blueprint
+    node_modules/.bin/tsx scripts/preprod.ts {{mode}}
+
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install
     npm run start

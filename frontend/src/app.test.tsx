@@ -32,7 +32,7 @@ describe("financial and lifecycle presentation", () => {
 
   it("labels the demo asset as a test asset and leaves unknown decimals in base units", () => {
     expect(assetDisplay({ network: "local", asset })).toEqual({ symbol: "Test USD", decimals: 6 });
-    expect(assetDisplay({ network: "preprod", asset })).toEqual({ symbol: "units", decimals: 0 });
+    expect(assetDisplay({ network: "preprod", asset })).toEqual({ symbol: "test units", decimals: 0 });
   });
 
   it("derives actions from the verified state and exact participant address", () => {

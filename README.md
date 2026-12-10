@@ -40,6 +40,14 @@ Pass the resulting parts and a public payer address or UTxO snapshot to `buildUn
 
 Run `just demo` to start a disposable Yaci chain, API, local signing harness and React workspace. Run `just web` for browser-wallet mode against a running API. See the [walkthrough and configuration](frontend/README.md).
 
+## Cardano Preprod
+
+Run `just frontend` with the [Preprod environment template](.env.example). The [deployment and validation guide](off-chain/PREPROD.md) records the validator, provider evidence, faucet instructions and transaction status.
+
+- Plutus V3 script hash `a3763e80569eab92a8ef46b329f504ca9f151f2823544749345e4552`
+- Derived Preprod address `addr_test1wz3hv05q2602hy4gaartx204qn9f79gl9q34g36fx30y25sfgqcsy`
+- Planned test asset policy `a3692c15497ff4b880e16be58ade3006c30f1e2602da3fd04a1d8f2e`. Mint and deployment confirmation are pending test ADA.
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.

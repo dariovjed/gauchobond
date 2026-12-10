@@ -14,10 +14,10 @@ export function assetDisplay(ready: { network: ApiNetwork; asset: AssetId } | un
   const places = Number(decimals ?? "0");
   if (ready && network === ready.network && unit === ready.asset.policyId + ready.asset.assetName &&
       symbol && /^[a-zA-Z0-9-]{1,16}$/.test(symbol) && Number.isInteger(places) && places >= 0 && places <= 18) {
-    return { symbol: ready.network === "local" ? `Test ${symbol}` : symbol, decimals: places };
+    return { symbol: `Test ${symbol}`, decimals: places };
   }
   if (ready?.network === "local" && ready.asset.assetName === "4445562d5745422d4d4f434b2d555344") return { symbol: "Test USD", decimals: 6 };
-  return ready?.network === "local" ? { symbol: "test units", decimals: 0 } : { symbol: "units", decimals: 0 };
+  return ready ? { symbol: "test units", decimals: 0 } : { symbol: "units", decimals: 0 };
 }
 
 export function formatAmount(quantity: string, decimals: number) {

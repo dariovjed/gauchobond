@@ -43,6 +43,19 @@ test-web:
 web:
     @just -f frontend/Justfile dev
 
+frontend: build-on-chain build-off-chain
+    @just -f frontend/Justfile _install
+    @node off-chain/scripts/preprod-web.mjs
+
+preprod-identities:
+    @just -f off-chain/Justfile preprod-identities
+
+preprod-status: build-on-chain
+    @just -f off-chain/Justfile preprod status
+
+preprod-validate: build-on-chain
+    @just -f off-chain/Justfile preprod validate
+
 _demo-dependencies: build-on-chain
     @just -f off-chain/Justfile build
     @just -f frontend/Justfile _install

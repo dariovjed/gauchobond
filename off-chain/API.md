@@ -18,7 +18,8 @@ just api
 | `INDEXER_URL` | Required. Base URL of the Yaci-compatible server. |
 | `GAUCHOBOND_ASSET_POLICY`, `GAUCHOBOND_ASSET_NAME` | Required. One native asset for this API instance. Use an empty string for an empty asset name. |
 | `GAUCHOBOND_API_HOST`, `GAUCHOBOND_API_PORT` | `127.0.0.1` and `3000`. |
-| `GAUCHOBOND_NETWORK` | `local`, which checks genesis magic `42`. `preprod` selects Preprod with magic `1` and requires a suitable Yaci-compatible indexer, evaluator and submitter. |
+| `GAUCHOBOND_NETWORK` | `local` uses Yaci with genesis magic `42`. `preprod` uses the guarded Koios adapter with magic `1`. |
+| `GAUCHOBOND_PROVIDER`, `KOIOS_API_TOKEN` | Optional provider override consistent with the selected network and optional external Koios token for Preprod. |
 | `GAUCHOBOND_API_DB` | `gauchobond-api.sqlite` in the API working directory. Use `:memory:` for a disposable session. |
 
 The OpenAPI 3.1 spec is served at `GET /openapi.json`. Export it without starting the API with `npm --prefix off-chain run --silent api:openapi > /tmp/gauchobond-openapi.json`. The [OpenAPI source](src/api/openapi.ts) also defines the request schemas used by the running service.
@@ -57,4 +58,4 @@ The API follows up to 250 indexed script-address transactions when it needs to r
 
 Preparations are in memory for up to five minutes and are constrained by their on-chain transaction validity interval. After a process restart, query confirmation and prepare a new body if needed. The validity interval governs the prepared transaction. Escrow funds have no timeout, and disputes can remain locked if the parties disagree.
 
-The relay accepts only witnesses for transactions prepared by the current API process. This milestone targets a single, local instance without production authentication, rate limiting, cross-origin browser access or a chain indexing service. Preprod, other provider adapters, and actual browser-wallet connectivity remain to be validated. No wallet secrets or private keys belong in API requests or configuration.
+The relay accepts only witnesses for transactions prepared by the current API process. The API targets a single instance without production authentication or cross-origin browser access. The [Preprod guide](PREPROD.md) tracks public-provider and lifecycle validation separately. No wallet secrets or private keys belong in API requests or configuration.
