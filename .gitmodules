@@ -1,0 +1,4 @@
+[submodule "cardano-dev-skills"]
+	path = .agents/cardano-dev-skills
+	url = https://github.com/cardano-foundation/cardano-dev-skills.git
+	shallow = true
