@@ -17,7 +17,7 @@ function setup() {
     ready: vi.fn().mockResolvedValue({ slot: 42, blockHeight: 9 }),
     lookup: vi.fn().mockResolvedValue({ id: origin }), fund: vi.fn().mockResolvedValue({ bodyHash: hash }),
     transition: vi.fn().mockResolvedValue({ bodyHash: hash }), submit: vi.fn().mockResolvedValue({ hash }),
-    status: vi.fn().mockResolvedValue({ hash, status: "unconfirmed" }), close: vi.fn(),
+    status: vi.fn().mockResolvedValue({ hash, status: "unconfirmed" }), preparation: vi.fn().mockReturnValue({ bodyHash: hash }), close: vi.fn(),
   };
   return { api: createApi(service), service };
 }
@@ -114,6 +114,7 @@ describe("HTTP request validation", () => {
       expect((await api.inject(path)).statusCode).toBe(200);
       expect(service.lookup).toHaveBeenCalledWith(origin);
       expect((await api.inject(`/v1/deposits/${hash}`)).statusCode).toBe(400);
+      expect((await api.inject(`/v1/transactions/${hash}/preparation`)).json()).toEqual({ bodyHash: hash });
       expect((await api.inject({ method: "POST", url: `${path}/return/prepare`, payload: { payer: funding.provider, currentRef: origin } })).statusCode).toBe(200);
       expect(service.transition).toHaveBeenCalledWith(origin, "return", { payer: funding.provider, currentRef: origin });
       expect((await api.inject({ method: "POST", url: `${path}/dispute/prepare`, payload: { payer: funding.renter, currentRef: "wrong" } })).statusCode).toBe(400);

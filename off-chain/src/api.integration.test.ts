@@ -160,6 +160,8 @@ async function fundedWallet(provider: YaciProvider) {
 
     const currentRef = returning.expectedOutputRef;
     const refund = await request<Preparation>(preparePath(id, "refund"), 200, { payer: renter.address, currentRef });
+    expect(await request<Preparation>(`/v1/transactions/${refund.bodyHash}/preparation`)).toEqual(refund);
+    expect(Date.parse(refund.expiresAt)).toBeGreaterThan(Date.now());
     const competing = await request<Preparation>(preparePath(id, "refund"), 200, { payer: provider.address, currentRef });
     const renterWitness = await signedBy(refund, renter);
     const providerWitness = await signedBy(refund, provider);

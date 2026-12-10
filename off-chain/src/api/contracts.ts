@@ -42,6 +42,7 @@ export type Preparation = {
   payerInputs: string[];
   collateral: { inputs: string[]; atRiskLovelace: string } | null;
   validity: { invalidBefore: number | null; invalidHereafter: number };
+  expiresAt: string;
 };
 export type Confirmation = {
   hash: string;

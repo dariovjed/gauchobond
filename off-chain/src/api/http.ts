@@ -3,7 +3,7 @@ import { ApiError, type FundingBody, type SubmissionBody, type Transition, type 
 import { depositParams, fundingBody, openapi, submissionBody, transactionParams, transitionBody, transitions } from "./openapi.js";
 import type { EscrowService } from "./service.js";
 
-type Service = Pick<EscrowService, "ready" | "lookup" | "fund" | "transition" | "submit" | "status" | "network" | "asset" | "close">;
+type Service = Pick<EscrowService, "ready" | "lookup" | "fund" | "transition" | "submit" | "status" | "preparation" | "network" | "asset" | "close">;
 
 export function createApi(service: Service, logging = false) {
   const api = Fastify({
@@ -54,5 +54,6 @@ export function createApi(service: Service, logging = false) {
   api.post<{ Body: SubmissionBody }>("/v1/transactions/submit", { schema: { body: submissionBody } }, async (request, reply) =>
     reply.code(202).send(await service.submit(request.body)));
   api.get<{ Params: { hash: string } }>("/v1/transactions/:hash", { schema: { params: transactionParams } }, (request) => service.status(request.params.hash));
+  api.get<{ Params: { hash: string } }>("/v1/transactions/:hash/preparation", { schema: { params: transactionParams } }, (request) => service.preparation(request.params.hash));
   return api;
 }

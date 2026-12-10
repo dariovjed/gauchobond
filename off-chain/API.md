@@ -34,6 +34,8 @@ Run `just test-api` for API unit checks, `just test-integration` for the Docker-
 5. `POST /v1/transactions/submit` with `{"bodyHash":"<prepared hash>","witnessSets":["<renter witness set>","<provider witness set>"]}` using only the witnesses required by the selected operation. The API verifies the signatures against its prepared body and assembles the final transaction. Its `202` response includes the hash, `submitted` or `confirmed`, and a `duplicate` flag. Poll `GET /v1/transactions/{hash}` for indexed `confirmed` or `invalid`. A `submitted` status means the relay accepted the transaction. If the result is uncertain, query the same hash before rebuilding.
 6. Look up `GET /v1/deposits/{id}` after submitting funding. Use `encodeURIComponent(id)` to encode the `#` in the path as `%23`. The response includes `state`, `currentRef`, `settlementRef`, `terms`, and `history`. A settled deposit has `currentRef: null` and a `settlementRef` pointing to the renter's payout.
 
+For independent signing, `GET /v1/transactions/{hash}/preparation` returns the original unsigned body and its `expiresAt` timestamp while the plan is retained. Share the body hash only with the relevant participants. The response contains public payment addresses and inputs for the signers' review.
+
 Each transition is `POST /v1/deposits/{id}/{operation}/prepare` with `{"payer":"<participant address>","currentRef":"<current hash>#0"}`. `currentRef` must be the one returned by lookup, including its actual output index.
 
 | Operation | Payer | Required authorization |

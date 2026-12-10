@@ -36,6 +36,7 @@ const preparation = object({
   payer: address, feeLovelace: unsignedAmount, payerInputs: list(ref),
   collateral: nullable(object({ inputs: list(ref), atRiskLovelace: unsignedAmount })),
   validity: object({ invalidBefore: nullable(height), invalidHereafter: height }),
+  expiresAt: { type: "string", format: "date-time" },
 });
 const deposit = object({
   id: ref, state: choices("pending", "funded", "returned", "disputed", "settled"),
@@ -70,5 +71,6 @@ export const openapi = {
     }])),
     "/v1/transactions/submit": { post: { operationId: "submitTransaction", summary: "Verify and combine witnesses for a prepared body and submit it", requestBody: requestBody(submissionBody), responses: responses(object({ hash, status: choices("submitted", "confirmed"), duplicate: { type: "boolean" } }), 202, [400, 404, 409, 413, 415, 422, 503]) } },
     "/v1/transactions/{hash}": { get: { operationId: "getTransaction", summary: "Check the indexer for confirmation of a transaction", parameters: [{ name: "hash", in: "path", required: true, schema: hash }], responses: responses(object({ hash, status: choices("unconfirmed", "submitted", "confirmed", "invalid"), blockHeight: nullable(height), slot: nullable(height) }), 200, [400, 503]) } },
+    "/v1/transactions/{hash}/preparation": { get: { operationId: "getPreparation", summary: "Retrieve the immutable unsigned preparation for independent signing", parameters: [{ name: "hash", in: "path", required: true, schema: hash }], responses: responses(preparation, 200, [400, 404, 409]) } },
   },
 };

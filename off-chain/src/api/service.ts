@@ -138,20 +138,33 @@ export class EscrowService {
       throw new ApiError(422, "ESCROW_VALUE_CHANGED", "The builder could not preserve the exact requested escrow value. Choose an adequate ADA reserve.");
     }
     const expectedOutputRef = formatRef(output);
+    const now = Date.now();
+    const retained = this.plans.get(tx.txHash);
+    if (retained) {
+      if (retained.expiresAt <= now) throw stale("The preparation expired. Wait for the chain tip to advance and prepare a new body.");
+      return retained.draft;
+    }
     const draft: Preparation = {
       operation, network: this.network, depositId: id ?? expectedOutputRef, currentRef, expectedOutputRef,
       unsignedCbor: tx.tx, bodyHash: tx.txHash, requiredSigners: tx.signers.keys, terms, payer,
       feeLovelace: tx.fee.toString(), payerInputs: tx.selectedInputs.map(formatRef),
       collateral: tx.collateral ? { inputs: tx.collateral.inputs.map(formatRef), atRiskLovelace: tx.collateral.total.toString() } : null,
       validity: { invalidBefore: tx.validity?.invalidBefore ?? null, invalidHereafter },
+      expiresAt: new Date(now + ttlMs).toISOString(),
     };
-    const now = Date.now();
     for (const [hash, plan] of this.plans) if (!plan.delivery && plan.expiresAt <= now) this.plans.delete(hash);
     if (!this.plans.has(tx.txHash)) {
       if (this.plans.size >= maxPlans) throw new ApiError(429, "PLAN_LIMIT", "The API has too many active transaction preparations. Retry shortly.");
       this.plans.set(tx.txHash, { tx, draft, expiresAt: now + ttlMs });
     }
     return draft;
+  }
+
+  preparation(hash: string): Preparation {
+    const plan = this.plans.get(hash);
+    if (!plan) throw new ApiError(404, "PLAN_NOT_FOUND", "This preparation is unavailable. Ask the payer to prepare a fresh transaction.");
+    if (plan.expiresAt <= Date.now()) throw stale("This preparation expired. Prepare a new body and collect new signatures.");
+    return plan.draft;
   }
 
   async status(hash: string): Promise<Confirmation> {
