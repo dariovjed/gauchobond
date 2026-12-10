@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// This file lives at test/; the project root is one level up.
+// This file lives at devnet/; the project root is one level up.
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envPath = resolve(projectRoot, ".env");
 const blueprintPath = resolve(projectRoot, "blueprint", "plutus.json");
@@ -48,15 +48,14 @@ function fail(msg) {
   process.exit(1);
 }
 
-// `just test` (scripts/devnet-test.sh) starts an ephemeral devnet and passes
-// INDEXER_URL via the environment; otherwise we read the shared ../.env (e.g. a
-// persistent devnet started with `just dev`). The environment wins.
+// The Compose runner passes INDEXER_URL via the environment. When run directly,
+// the shared ../.env provides a fallback.
 const fileEnv = readEnv(envPath);
 const indexerUrl = (process.env.INDEXER_URL ?? fileEnv.INDEXER_URL ?? "").trim();
 
 // When set, a devnet is mandatory: every graceful skip below becomes a hard
 // failure. The end-to-end CI smoke test sets this so a pass proves the seam
-// actually ran (see scripts/devnet-test.sh).
+// actually ran (see scripts/devnet.py).
 const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
 
 if (!indexerUrl) {
@@ -64,7 +63,7 @@ if (!indexerUrl) {
     fail("No INDEXER_URL, but CARDANO_INIT_REQUIRE_DEVNET is set — a live devnet was required.");
   }
   skip("No INDEXER_URL in ../.env — no local devnet configured.");
-  console.log("  Start one with:  just dev   (writes INDEXER_URL into ../.env)");
+  console.log("  Run just test-integration from the project root for the managed devnet.");
   console.log("  Skipping the devnet integration test.");
   process.exit(0);
 }

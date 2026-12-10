@@ -1,0 +1,35 @@
+services:
+  yaci-cli:
+    image: docker.io/bloxbean/yaci-cli@sha256:15b54e73f77cbc4725265650244cfa6dc7c8366e51028b9f8e3d21f774b7a597
+    platform: linux/arm64
+    pull_policy: never
+    entrypoint: [sleep, infinity]
+    working_dir: /app
+    environment:
+      IS_DOCKER: "true"
+      node: node1
+      nodeMode: companion
+      yaci_cli_mode: native
+      yaci_store_mode: native
+      yaci_store_enabled: "true"
+      ogmios_enabled: "true"
+      kupo_enabled: "false"
+    volumes:
+      - cluster-data:/clusters
+      - type: bind
+        source: ${YACI_CONFIG_DIR:?set YACI_CONFIG_DIR}/node.properties
+        target: /app/config/node.properties
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${YACI_CONFIG_DIR:?set YACI_CONFIG_DIR}/plutus-costmodels-v10.json
+        target: /app/config/plutus-costmodels-v10.json
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${YACI_CONFIG_DIR:?set YACI_CONFIG_DIR}/plutus-costmodels-v11.json
+        target: /app/config/plutus-costmodels-v11.json
+        bind: {create_host_path: false}
+networks:
+  default:
+    internal: true
+volumes:
+  cluster-data:

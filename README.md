@@ -10,7 +10,7 @@ gauchobond/
 ├── AGENTS.md                   # Guidance for AI coding agents (CLAUDE.md imports it)
 ├── on-chain/                   # Aiken
 ├── off-chain/                  # MeshJS (TypeScript)
-├── devnet/                     # Yaci DevKit (TypeScript)
+├── devnet/                     # Yaci DevKit (Docker Compose)
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
 ├── spec/                       # Protocol specification (plain Markdown)
 └── README.md
@@ -28,7 +28,9 @@ just clean    # Remove build artifacts
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
 
-When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically; with no local devnet it falls back to Demeter's Blockfrost-compatible API (needs `DEMETER_API_KEY`). You never wire this by hand — it follows the presence of `INDEXER_URL` in `.env`.
+The Docker runner passes the local connection values to automated tests. For interactive work, export the runner's `INDEXER_URL` and `YACI_ADMIN_URL` in the shell running the off-chain commands. Keep per-user credentials in the environment or the ignored `off-chain/.env.local`.
+
+Initialize the pinned Cardano documentation and project skills with `git submodule update --init .agents/cardano-dev-skills`.
 
 ## On-chain: Aiken
 
@@ -64,7 +66,7 @@ The library is pre-release and not audited: its behavior and script hashes may c
 
 ## Devnet: Yaci DevKit
 
-The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test-integration` spins it up, runs an integration smoke test, and tears it down; `just -f devnet/Justfile dev` starts a persistent devnet that off-chain components connect to automatically (via `.env`).
+The [devnet guide](devnet/README.md) describes the pinned Linux ARM64 Docker setup. `just test-integration` builds the blueprint, starts a throwaway chain, runs the indexer smoke test and the GiftCard + Settings transaction lifecycle, and tears it down. `just -f devnet/Justfile dev` runs an interactive development instance until Ctrl-C.
 
 ```bash
 just test-integration
@@ -72,9 +74,4 @@ just test-integration
 
 ## Network
 
-The active network is controlled by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which every component reads at runtime. This project is generated for **preview**:
-
-```bash
-CARDANO_NETWORK=preview
-```
-To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. Public networks also require a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`) — set it alongside `CARDANO_NETWORK` in `.env`.
+The Docker baseline uses the local chain's slot configuration and network magic **42**. For future public-network work, `CARDANO_NETWORK` selects the network and the provider adapter reads its configuration from the environment. Local tests require no public provider account.

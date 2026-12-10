@@ -15,8 +15,8 @@ import { launchSettings, ProtocolSettings } from "./settings.js";
 // is then rejected), unpause it, and redeem. It is gated so it runs ONLY when a
 // devnet is available and the on-chain blueprint has been built:
 //
-//   • INDEXER_URL — written to ../.env by `just -f devnet/Justfile dev`, or
-//     exported by the devnet component's ephemeral `just test`.
+//   • INDEXER_URL — exported by the devnet component's ephemeral test run
+//     or supplied from a running development instance.
 //   • a bundled blueprint — produced by the on-chain `just build`.
 //
 // Otherwise it skips, so `just test` stays green with no devnet. This file ends
@@ -31,19 +31,11 @@ const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
 const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
 const canRun = indexerUrl !== "" && hasBundledBlueprint();
 
-// When set (by the end-to-end CI smoke test), a skip is a failure — but only
-// once a devnet is actually live (INDEXER_URL set). See the plain MeshJS
-// template's integration test for the reasoning.
+// The dedicated integration recipe must run the real lifecycle.
 const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
 
-if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
-  describe("GiftCard + Settings on a Yaci devnet", () => {
-    it("must run under CARDANO_INIT_REQUIRE_DEVNET (devnet is live)", () => {
-      throw new Error(
-        "Devnet is live but no bundled blueprint — build the on-chain component first.",
-      );
-    });
-  });
+if (requireDevnet && !canRun) {
+  throw new Error("The integration test requires a live INDEXER_URL and a built on-chain blueprint.");
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -123,7 +115,9 @@ async function poll<T>(
     });
 
     const setPaused = async (paused: boolean) => {
-      const proposal = await settings.proposePaused(paused);
+      // Keep the ledger validity and apply-delay checks while shortening the
+      // proposal window for the local chain's one-second slots.
+      const proposal = await settings.proposePaused(paused, undefined, 20_000);
       await waitForTx(provider, await signAndSubmit(proposal.built));
       await waitUntil(provider, proposal.applyAfter);
       await waitForTx(provider, await signAndSubmit(await settings.apply()));

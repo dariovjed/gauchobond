@@ -29,7 +29,7 @@ test-off-chain:
     @just -f off-chain/Justfile test
 
 # --- Devnet (Yaci DevKit) ---
-test-integration:
+test-integration: build-on-chain
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 

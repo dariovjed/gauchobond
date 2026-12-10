@@ -11,20 +11,19 @@
 # spent ("Unknown transaction input"). Re-run the devnet integration test
 # before bumping either package.
 
-# Install dependencies only when needed — node_modules is missing, or
-# package.json changed since the last install. Keeps repeat runs fast and quiet
-# (no npm output at all when deps are already up to date).
-#`--no-fund --no-audit --loglevel=error` trims npm's noise when it does run.
-# Delete node_modules (or `just clean`) to force a fresh install.
+# Reinstall from the lockfile when the manifest or lockfile changes.
 _install:
-    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+    @if [ ! -f node_modules/.package-lock.json ] || [ package.json -nt node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then npm ci --no-fund --no-audit --loglevel=error; fi
 
 # Build the importable library into dist/ (JS + type declarations).
 build: _install
     @npm run --silent build
 
 test: _install
-    @npm run --silent test
+    @npm run --silent test -- --exclude 'src/*.integration.test.ts'
+
+test-integration: _install
+    @CARDANO_INIT_REQUIRE_DEVNET=1 npm run --silent test -- src/contract.integration.test.ts
 
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install
