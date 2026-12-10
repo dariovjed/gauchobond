@@ -1,0 +1,14 @@
+_install:
+    @if [ ! -f node_modules/.package-lock.json ] || [ package.json -nt node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then npm ci --no-fund --no-audit --loglevel=error; fi
+
+build: _install
+    npm run --silent build
+
+test: _install
+    npm run --silent test
+
+dev: _install
+    npm run --silent dev
+
+clean:
+    rm -rf node_modules dist
