@@ -36,6 +36,10 @@ Pass the resulting parts and a public payer address or UTxO snapshot to `buildUn
 
 `just api` starts the local backend. It prepares unsigned transactions, verifies external witnesses, relays verified escrow transactions, and reconstructs deposit history from the original funding reference. See the [API startup and signing instructions](off-chain/API.md) and `GET /openapi.json` for the request and response schemas.
 
+## Web workspace
+
+Run `just demo` to start a disposable Yaci chain, API, local signing harness and React workspace. Run `just web` for browser-wallet mode against a running API. See the [walkthrough and configuration](frontend/README.md).
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.

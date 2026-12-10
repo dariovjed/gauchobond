@@ -5,6 +5,9 @@ build:
 test:
     @python3 scripts/devnet.py test
 
+test-all:
+    @python3 scripts/devnet.py test-all
+
 dev:
     @python3 scripts/devnet.py dev
 

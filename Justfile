@@ -34,24 +34,44 @@ api: build-on-chain
 test-api: build-on-chain
     @just -f off-chain/Justfile test-api
 
+build-web:
+    @just -f frontend/Justfile build
+
+test-web:
+    @just -f frontend/Justfile test
+
+web:
+    @just -f frontend/Justfile dev
+
+_demo-dependencies: build-on-chain
+    @just -f off-chain/Justfile build
+    @just -f frontend/Justfile _install
+
+demo: _demo-dependencies
+    @python3 devnet/scripts/devnet.py demo
+
+test-demo: _demo-dependencies
+    @python3 devnet/scripts/devnet.py test-demo
+
 # --- Devnet (Yaci DevKit) ---
-test-integration: build-on-chain
+test-integration: _demo-dependencies
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
-    @just -f devnet/Justfile test
+    @just -f devnet/Justfile test-all
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain
+build: build-on-chain build-off-chain build-web
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-integration
+test: build-on-chain test-on-chain test-off-chain test-web test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
+    just -f frontend/Justfile clean
     just -f devnet/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'
