@@ -23,7 +23,7 @@ test: _install
     @npm run --silent test -- --exclude 'src/*.integration.test.ts'
 
 test-integration: _install
-    @CARDANO_INIT_REQUIRE_DEVNET=1 npm run --silent test -- src/contract.integration.test.ts
+    @CARDANO_INIT_REQUIRE_DEVNET=1 npm run --silent test -- --no-file-parallelism src/contract.integration.test.ts src/escrow.integration.test.ts
 
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install

@@ -9,6 +9,8 @@ just test-integration
 
 `just test` includes this integration target. It requires a live node, indexed block progression, and the admin endpoint. It then runs the scaffold indexer smoke test and the GiftCard + ContractsLibrary Settings lifecycle with a fresh in-memory signing wallet. The local faucet funds the fixture. The lifecycle deploys Settings, mints and locks a gift card, verifies paused redemption fails, applies unpause, and submits and confirms redemption.
 
+The same target runs the GauchoBond escrow integration suite. It issues a mock native asset, confirms return, exercises refunds and disputed deposits, and checks builder, validator, and ledger rejections. The test output records the local transaction hashes and payout values. The cluster and test assets are disposable.
+
 To start a separate instance for interactive development, run:
 
 ```bash
