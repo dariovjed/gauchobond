@@ -243,6 +243,8 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   const ownWitness = identity ? witnesses[identity.keyHash] : undefined;
   const canSubmit = draft && draft.requiredSigners.every(({ keyHash }) => witnesses[keyHash]);
   const networkLabel = network ? networkLabels[network] : "Network unavailable";
+  const providerDemo = Boolean(localDemo && role === "provider");
+  const currentScreen = selection ? "deposits" : screen;
 
   const activityList = (limit = Infinity) => recent.length ? <ul className="activity-list">
     {recent.slice(0, limit).map((step) => <li key={step.transactionHash}><div className="activity-icon"><Check size={14} /></div><div><button className="text-button" onClick={() => select(step.id)}>{activities[step.operation]}</button><small>{step.label || short(step.transactionHash)}</small></div></li>)}
@@ -266,9 +268,9 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   return <div className="workspace">
     <aside className="sidebar">
       <button className="brand" onClick={() => navigate("overview")}><span className="brand-icon"><ShieldCheck size={25} strokeWidth={2.3} /></span><span>Gaucho<span className="brand-accent">Bond</span><small>Rental deposit workspace</small></span></button>
-      <nav aria-label="Workspace"><button className={screen === "overview" && !selection ? "nav-active" : ""} onClick={() => navigate("overview")}><LayoutDashboard size={18} /> Overview</button>
-      <button className={screen === "deposits" || selection ? "nav-active" : ""} onClick={() => navigate("deposits")}><Shield size={18} /> Deposits</button>
-      <button className={screen === "activity" && !selection ? "nav-active" : ""} onClick={() => navigate("activity")}><Activity size={18} /> Activity</button></nav>
+      <nav aria-label="Workspace"><button className={currentScreen === "overview" ? "nav-active" : ""} aria-current={currentScreen === "overview" ? "page" : undefined} onClick={() => navigate("overview")}><LayoutDashboard size={18} /> Overview</button>
+      <button className={currentScreen === "deposits" ? "nav-active" : ""} aria-current={currentScreen === "deposits" ? "page" : undefined} onClick={() => navigate("deposits")}><Shield size={18} /> Deposits</button>
+      <button className={currentScreen === "activity" ? "nav-active" : ""} aria-current={currentScreen === "activity" ? "page" : undefined} onClick={() => navigate("activity")}><Activity size={18} /> Activity</button></nav>
       <div className="sidebar-bottom"><button className="help-link" onClick={() => open("help")}><CircleHelp size={18} /> How it works <ArrowRight size={14} /></button>
         <div className="chain-note"><span className="chain-icon"><ShieldCheck size={18} /></span><div><strong>Cardano escrow</strong><small>{network ? networkLabel : "Checking network"}</small></div></div></div>
     </aside>
@@ -283,7 +285,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         {serviceIssue && <div className="message error" role="alert">{serviceIssue} <button className="text-button" onClick={() => void loadReadiness()}>Retry connection</button></div>}
         {ready && !matchingNetwork && <p className="message error" role="alert">The API network differs from the configured frontend network.</p>}
         {demo && ready && !localDemo && <p className="message error" role="alert">Demo signing requires the local devnet.</p>}
-        {localDemo && <div className="demo-banner"><div><span className="demo-tag">LOCAL DEMO</span> <span>Test identities and mock funds</span></div><div className="role-switch" aria-label="Demo participant">{(["renter", "provider"] as const).map((item) => <button key={item} aria-pressed={role === item} onClick={() => setRole(item)}>{roles[item]}</button>)}</div></div>}
+        {localDemo && <div className="demo-banner"><div><span className="demo-tag">LOCAL DEMO</span> <span>Test identities and mock funds</span></div><div className="role-switch" role="group" aria-label="Demo participant">{(["renter", "provider"] as const).map((item) => <button key={item} aria-pressed={role === item} onClick={() => setRole(item)}>{roles[item]}</button>)}</div></div>}
         {!dialog && <>{errors}{feedback}</>}
         {selection ? <>
           <button className="text-button back" onClick={() => navigate("deposits")}><ArrowLeft size={16} /> All deposits</button>
@@ -298,7 +300,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
               <h2 className="history-title">Transaction history</h2><ul className="history-list">{detail.history.map((step) => <li key={step.transactionHash}><strong>{activities[step.operation]}</strong><code>{step.transactionHash}</code></li>)}</ul>
             </> : <p className="message" role="status">{results[selection]?.issue || "Checking the deposit on chain…"}</p>}
           </section></> : screen === "activity" ? <section className="panel main-activity"><div className="panel-heading"><div><h1>Activity</h1><p>Confirmed transactions for deposits you track.</p></div></div>{activityList()}</section> : <>
-          {screen === "overview" ? <><section className="hero"><div className="hero-content"><span className="hero-label"><ShieldCheck size={17} /> Vehicle rental escrow</span><h1>Secure deposits.<br />No credit card.</h1><p>Create and manage refundable security deposits for vehicle rentals.</p><div className="hero-actions"><button className="button hero-primary" onClick={create} disabled={!networkOkay || Boolean(localDemo && role === "provider")}><Plus size={19} /> New deposit</button><button className="button hero-secondary" onClick={() => open("track")}>Track a deposit <ArrowRight size={17} /></button></div></div></section>
+          {screen === "overview" ? <><section className="hero"><div className="hero-content"><span className="hero-label"><ShieldCheck size={17} /> Vehicle rental escrow</span><h1>Secure deposits.<br />No credit card.</h1><p>Create and manage refundable security deposits for vehicle rentals.</p><div className="hero-actions">{providerDemo ? <button className="button hero-primary" onClick={() => navigate("deposits")}><Shield size={19} /> View deposits</button> : <button className="button hero-primary" onClick={create} disabled={!networkOkay}><Plus size={19} /> New deposit</button>}<button className="button hero-secondary" onClick={() => open("track")}>Track a deposit <ArrowRight size={17} /></button></div></div></section>
           <section className="stats" aria-label="Deposit summary">{[
             { label: "Protected balance", icon: Coins, value: summaryReady ? `${formatAmount(total.toString(), display.decimals)} ${display.symbol}` : "—", hint: "In active escrow" },
             { label: "Active deposits", icon: ShieldCheck, value: summaryReady ? active.length : "—", hint: "Funded, returned or disputed" },
@@ -334,17 +336,17 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
 
     {dialog === "review" && draft && <Modal title={operations[draft.operation]} close={close}>{errors}{feedback}
       <div className="review-amount"><strong>{formatAmount(draft.terms.quantity, display.decimals)} {display.symbol}</strong><span>{networkLabels[draft.network]}</span></div>
-      <dl className="review-grid"><dt>Refund recipient</dt><dd title={draft.terms.renter}>{short(draft.terms.renter)}</dd><dt>Refundable reserve</dt><dd>{formatAmount(draft.terms.reserveLovelace, 6)} ADA</dd><dt>Transaction fee</dt><dd>{formatAmount(draft.feeLovelace, 6)} ADA</dd>{draft.collateral && <><dt>Collateral at risk</dt><dd>{formatAmount(draft.collateral.atRiskLovelace, 6)} ADA</dd></>}<dt>Preparation expires in</dt><dd><span role="timer">{remaining > 0 ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}` : "Expired"}</span></dd></dl>
+      <dl className="review-grid"><dt>{draft.operation === "refund" || draft.operation === "resolve" ? "Refund recipient" : "Renter"}</dt><dd title={draft.terms.renter}>{short(draft.terms.renter)}</dd><dt>Refundable reserve</dt><dd>{formatAmount(draft.terms.reserveLovelace, 6)} ADA</dd><dt>Transaction fee</dt><dd>{formatAmount(draft.feeLovelace, 6)} ADA</dd>{draft.collateral && <><dt>Collateral at risk</dt><dd>{formatAmount(draft.collateral.atRiskLovelace, 6)} ADA</dd></>}<dt>Preparation expires in</dt><dd><span role="timer">{remaining > 0 ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}` : "Expired"}</span></dd></dl>
       {(draft.operation === "dispute" || draft.operation === "resolve") && <p className="message warning">{explain}</p>}
       {!remaining && !submitted && <p className="message warning">This preparation expired. Close this review, refresh the deposit and prepare a new transaction for both participants to sign.</p>}
       {draft.network !== network && <p className="message error">This preparation belongs to a different network.</p>}
-      <h3 className="review-heading">Required signatures</h3><ul className="signer-list">{draft.requiredSigners.map(({ keyHash }) => {
+      <h3 className="review-heading">Required signatures</h3><ul className="signer-list" aria-live="polite">{draft.requiredSigners.map(({ keyHash }) => {
         const signerRole = (["renter", "provider"] as const).find((item) => paymentKeyHash(draft.terms[item]) === keyHash);
         const title = signerRole ? roles[signerRole] : keyHash === identity?.keyHash ? `${identity.name}` : short(keyHash);
         return <li key={keyHash}><span><Wallet size={16} /> {title}</span><span><strong className={witnesses[keyHash] ? "signed" : ""}>{witnesses[keyHash] ? "Witness collected" : "Pending"}</strong>
         {witnesses[keyHash] && !submitted && <button className="icon-button" aria-label={`Remove witness for ${title}`} disabled={busy} onClick={() => setWitnesses((current) => { const next = { ...current }; delete next[keyHash]; return next; })}><X size={13} /></button>}</span></li>;
       })}</ul>
-      {localDemo && !submitted && <div className="role-switch review-roles" aria-label="Signing as">{(["renter", "provider"] as const).map((item) => <button key={item} aria-pressed={role === item} onClick={() => setRole(item)}>{roles[item]}</button>)}</div>}
+      {localDemo && !submitted && <div className="role-switch review-roles" role="group" aria-label="Signing as">{(["renter", "provider"] as const).map((item) => <button key={item} aria-pressed={role === item} onClick={() => setRole(item)}>{roles[item]}</button>)}</div>}
       {!localDemo && !submitted && <button className="button secondary compact" onClick={() => openWallet(true)}><Wallet size={16} /> {identity ? "Switch signing wallet" : "Connect wallet to sign"}</button>}
       <div className="action-row"><button className="button secondary compact" onClick={() => {
         const url = new URL(window.location.pathname, window.location.origin); url.searchParams.set("prepare", draft.bodyHash); void copy(url.toString());
