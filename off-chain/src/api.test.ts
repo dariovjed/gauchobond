@@ -34,7 +34,7 @@ describe("API configuration and references", () => {
     const config = readApiConfig(environment);
     expect(config).toMatchObject({ host: "127.0.0.1", port: 3000, network: "local", asset: { policyId, assetName: "" } });
     expect(config.indexerUrl.pathname).toBe("/api/v1/");
-    expect(readApiConfig({ ...environment, GAUCHOBOND_NETWORK: "preprod" }).network).toBe("preprod");
+    expect(readApiConfig({ ...environment, INDEXER_URL: "https://preprod.koios.rest/api/v1", GAUCHOBOND_NETWORK: "preprod" }).network).toBe("preprod");
     expect(() => readApiConfig({ ...environment, GAUCHOBOND_NETWORK: "mainnet" })).toThrow("GAUCHOBOND_NETWORK");
     expect(() => readApiConfig({ ...environment, GAUCHOBOND_ASSET_NAME: "xyz" })).toThrow("GAUCHOBOND_ASSET_NAME");
     expect(() => readApiConfig({ ...environment, GAUCHOBOND_ASSET_POLICY: "ff" })).toThrow("GAUCHOBOND_ASSET_POLICY");

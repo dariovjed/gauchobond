@@ -4,11 +4,18 @@ import { ApiError } from "./contracts.js";
 import { FundingReferences } from "./deposits.js";
 import { createApi } from "./http.js";
 import { EscrowService } from "./service.js";
+import { KoiosApiChain } from "./koios.js";
 
 async function start() {
   const config = readApiConfig(process.env);
-  const chain = new YaciApiChain(config.indexerUrl);
-  const { input, identity } = await chain.identifyNetwork(config.network);
+  const { chain, input, identity } = await (async () => {
+    if (config.provider === "koios") {
+      const chain = new KoiosApiChain(config.indexerUrl, config.token);
+      return { chain, ...await chain.identifyNetwork(config.network) };
+    }
+    const chain = new YaciApiChain(config.indexerUrl);
+    return { chain, ...await chain.identifyNetwork(config.network) };
+  })();
   const origins = new FundingReferences(config.database, `${identity}:${config.asset.policyId}${config.asset.assetName}`);
   const service = new EscrowService(chain, origins, input, config.network, config.asset);
   const api = createApi(service, true);

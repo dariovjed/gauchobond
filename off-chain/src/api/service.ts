@@ -51,8 +51,9 @@ function stale(message = "The inputs have changed. Refresh the deposit or payer 
 
 function buildFailure(error: unknown): never {
   if (error instanceof ApiError) throw error;
-  if (ProviderError.is(error) || (error instanceof Error && ProviderError.is(error.cause))) throw chainUnavailable();
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  const provider = ProviderError.is(error) ? error : error instanceof Error && ProviderError.is(error.cause) ? error.cause : undefined;
+  if (provider && (code !== "EVALUATION_FAILED" || ["unavailable", "unauthorized", "rateLimited"].includes(provider.kind))) throw chainUnavailable();
   if (code === "ABORTED") throw chainUnavailable();
   if (code === "EVALUATION_FAILED") throw new ApiError(422, "EVALUATION_FAILED", "The provider could not evaluate the escrow transaction. Refresh the inputs before rebuilding.");
   if (typeof code === "string") {
