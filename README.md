@@ -32,6 +32,10 @@ The tests use the [pinned native ARM64 Yaci image](devnet/README.md), disposable
 
 Pass the resulting parts and a public payer address or UTxO snapshot to `buildUnsigned`. MeshJS balances the transaction and evaluates its scripts before returning unsigned CBOR. For mutual settlements, both wallets sign that same transaction body. The caller submits the signed transaction and checks inclusion through the provider.
 
+## Escrow REST API
+
+`just api` starts the local backend. It prepares unsigned transactions, verifies external witnesses, relays verified escrow transactions, and reconstructs deposit history from the original funding reference. See the [API startup and signing instructions](off-chain/API.md) and `GET /openapi.json` for the request and response schemas.
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.

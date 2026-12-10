@@ -11,6 +11,8 @@ just test-integration
 
 The same target runs the GauchoBond escrow integration suite. It issues a mock native asset, confirms return, exercises refunds and disputed deposits, and checks builder, validator, and ledger rejections. The test output records the local transaction hashes and payout values. The cluster and test assets are disposable.
 
+It also starts the API on a temporary loopback port and uses HTTP, external test wallet signatures, and real Yaci submissions to exercise the refund and dispute flows. For an interactive API, use the printed `INDEXER_URL` and follow the [API startup instructions](../off-chain/API.md).
+
 To start a separate instance for interactive development, run:
 
 ```bash

@@ -28,6 +28,12 @@ test-off-chain:
     @echo '{{BOLD + CYAN}}▶ off-chain · testing · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile test
 
+api: build-on-chain
+    @just -f off-chain/Justfile api
+
+test-api: build-on-chain
+    @just -f off-chain/Justfile test-api
+
 # --- Devnet (Yaci DevKit) ---
 test-integration: build-on-chain
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
