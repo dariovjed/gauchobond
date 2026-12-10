@@ -9,6 +9,9 @@ dist/
 
 # Dependencies
 node_modules/
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/.browser-runtime/
 
 # Environment
 .env.local

@@ -1,6 +1,7 @@
-import { defineConfig } from "vite";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig(({ command }) => ({
+  test: { exclude: [...configDefaults.exclude, "browser/**"] },
   server: {
     host: "127.0.0.1", port: 5173, strictPort: true, cors: false,
     proxy: {

@@ -73,7 +73,8 @@ async function run() {
 
   const api = createApi(new EscrowService(chain, new FundingReferences(":memory:", identity), input, "local", { policyId, assetName }));
   const demo = Fastify({ bodyLimit: 4096, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
-  const testMode = process.argv.includes("--test");
+  const browserTest = process.argv.includes("--browser-test");
+  const testMode = browserTest || process.argv.includes("--test");
   const port = process.env.GAUCHOBOND_WEB_PORT ?? (testMode ? "5175" : "5173");
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) throw new Error("Invalid frontend port");
   const web = `http://127.0.0.1:${port}`;
@@ -168,8 +169,12 @@ async function run() {
     if (!await Promise.race([wait(), exits.then(() => false), interrupted.then(() => false)])) throw new Error("The demo stopped before the frontend was ready");
     console.info(`Local Yaci demo ready at ${web}`);
     if (testMode) {
-      tests = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", "--disableConsoleIntercept", "src/demo.integration.test.tsx"], {
+      const args = browserTest
+        ? ["node_modules/@playwright/test/cli.js", "test", "--config", "playwright.config.ts"]
+        : ["node_modules/vitest/vitest.mjs", "run", "--disableConsoleIntercept", "src/demo.integration.test.tsx"];
+      tests = spawn(process.execPath, args, {
         cwd: frontend, stdio: "inherit", env: { ...process.env, DEV003_WEB_URL: web, DEV003_SIGNER_URL: demoUrl,
+          PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? "0",
           VITE_GAUCHOBOND_NETWORK: "local", VITE_GAUCHOBOND_ASSET_UNIT: assetUnit, VITE_GAUCHOBOND_ASSET_SYMBOL: "USD", VITE_GAUCHOBOND_ASSET_DECIMALS: "6" },
       });
       const code = await Promise.race([childExit(tests), exits.then(() => 1), interrupted.then(() => 130)]);

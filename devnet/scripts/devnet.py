@@ -141,15 +141,15 @@ def run(mode):
                 "NO_PROXY": ",".join(filter(None, (os.environ.get("NO_PROXY"), host))),
                 "no_proxy": ",".join(filter(None, (os.environ.get("no_proxy"), host))),
             }
-            if mode in ("demo", "test-demo"):
-                run_web_demo(env, test=mode == "test-demo")
+            if mode in ("demo", "test-demo", "test-browser"):
+                run_web_demo(env, mode)
                 return
             subprocess.run(["node", "integration.test.mjs"], cwd=DEVNET, env=env, check=True, timeout=75)
             subprocess.run(
                 ["just", "test-integration"], cwd=DEVNET.parent / "off-chain", env=env, check=True, timeout=620,
             )
             if mode == "test-all":
-                run_web_demo(env, test=True)
+                run_web_demo(env, "test-demo")
         finally:
             try:
                 subprocess.run([*compose, "down", "--volumes", "--timeout", "10"], check=True, timeout=35)
@@ -166,13 +166,15 @@ def run(mode):
                     cli.stdout.close()
 
 
-def run_web_demo(env, test):
+def run_web_demo(env, mode):
     cmd = ["node_modules/.bin/tsx", "scripts/local-demo.ts"]
-    if test:
+    if mode == "test-demo":
         cmd.append("--test")
+    elif mode == "test-browser":
+        cmd.append("--browser-test")
     process = subprocess.Popen(cmd, cwd=DEVNET.parent / "off-chain", env={**env, "GAUCHOBOND_LOCAL_DEMO": "1"}, start_new_session=True)
     try:
-        if process.wait(timeout=260 if test else None):
+        if process.wait(timeout=340 if mode == "test-browser" else 260 if mode == "test-demo" else None):
             raise subprocess.CalledProcessError(process.returncode, cmd)
     finally:
         if process.poll() is None:
@@ -190,7 +192,7 @@ def terminate(_number, _frame):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("test", "test-all", "dev", "demo", "test-demo"))
+    parser.add_argument("mode", choices=("test", "test-all", "dev", "demo", "test-demo", "test-browser"))
     signal.signal(signal.SIGTERM, terminate)
     try:
         run(parser.parse_args().mode)

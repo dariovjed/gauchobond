@@ -66,6 +66,15 @@ demo: _demo-dependencies
 test-demo: _demo-dependencies
     @python3 devnet/scripts/devnet.py test-demo
 
+install-browser:
+    @just -f frontend/Justfile install-browser
+
+install-browser-runtime:
+    @just -f frontend/Justfile install-browser-runtime
+
+test-browser: _demo-dependencies
+    @python3 devnet/scripts/devnet.py test-browser
+
 # --- Devnet (Yaci DevKit) ---
 test-integration: _demo-dependencies
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'

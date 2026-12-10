@@ -10,5 +10,11 @@ test: _install
 dev: _install
     npm run --silent dev
 
+install-browser: _install
+    PLAYWRIGHT_BROWSERS_PATH=0 node_modules/.bin/playwright install chromium --only-shell
+
+install-browser-runtime:
+    bash browser/install-ubuntu-runtime.sh
+
 clean:
     rm -rf node_modules dist
