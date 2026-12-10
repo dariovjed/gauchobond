@@ -40,11 +40,11 @@ export type EscrowTransition =
   | { action: "openDispute"; openedBy: "renter" | "provider" };
 
 const stateOrder = ["funded", "returned", "disputed"] as const;
-const redeemers = { confirmReturn: 0, refund: 1, openDispute: 2, resolveDispute: 3 } as const;
+export const escrowRedeemerIndex = Object.freeze({ confirmReturn: 0, refund: 1, openDispute: 2, resolveDispute: 3 });
 const maxQuantity = 2n ** 64n - 1n;
 export const DEFAULT_ESCROW_RESERVE = 4_000_000n;
 
-function paymentAddress(value: string, networkId: number): string {
+export function escrowPaymentAddress(value: string, networkId: number): string {
   const address = cst.Address.fromBech32(value);
   if ((!address.asBase() && !address.asEnterprise()) || address.getNetworkId() !== networkId ||
       !deserializeAddress(value).pubKeyHash) {
@@ -54,8 +54,8 @@ function paymentAddress(value: string, networkId: number): string {
 }
 
 function validateTerms(terms: DepositTerms, networkId: number): DepositTerms {
-  const renter = paymentAddress(terms.renter, networkId);
-  const provider = paymentAddress(terms.provider, networkId);
+  const renter = escrowPaymentAddress(terms.renter, networkId);
+  const provider = escrowPaymentAddress(terms.provider, networkId);
   if (deserializeAddress(renter).pubKeyHash === deserializeAddress(provider).pubKeyHash) {
     throw new Error("Renter and provider must have distinct payment keys");
   }
@@ -145,7 +145,8 @@ export class EscrowTransactions {
     );
   }
 
-  private decodeInput(utxo: UTxO): EscrowDeposit {
+  /** Decodes an indexed output without making a claim about its ancestry or unspent status. */
+  decodeOutput(utxo: UTxO): EscrowDeposit {
     if (utxo.output.address !== this.address || !utxo.output.plutusData) {
       throw new Error("Expected a script output with an inline escrow datum");
     }
@@ -161,7 +162,7 @@ export class EscrowTransactions {
 
   async getDeposit(ref: EscrowRef): Promise<EscrowDeposit | undefined> {
     const utxo = await this.findInput(ref);
-    return utxo === undefined ? undefined : this.decodeInput(utxo);
+    return utxo === undefined ? undefined : this.decodeOutput(utxo);
   }
 
   fundingParts(terms: DepositTerms, reserveLovelace = DEFAULT_ESCROW_RESERVE): TxPart[] {
@@ -181,14 +182,14 @@ export class EscrowTransactions {
   }
 
   /** Balance and evaluate the proposed parts. The result has no signatures. */
-  buildUnsigned(parts: readonly TxPart[], payer: EscrowPayer): Promise<BuiltTx> {
-    return this.builder.build(parts, { payer });
+  buildUnsigned(parts: readonly TxPart[], payer: EscrowPayer, signal?: AbortSignal): Promise<BuiltTx> {
+    return this.builder.build(parts, { payer, signal });
   }
 
   async transitionParts(ref: EscrowRef, transition: EscrowTransition): Promise<TxPart[]> {
     const input = await this.findInput(ref);
     if (!input) throw new Error("Escrow output is spent or unavailable");
-    const deposit = this.decodeInput(input);
+    const deposit = this.decodeOutput(input);
     const { action } = transition;
     let next: EscrowState | undefined;
     let signers: readonly string[];
@@ -221,7 +222,7 @@ export class EscrowTransactions {
       spend.plutus({
         utxo: input,
         script: this.script,
-        redeemer: { data: mConStr(redeemers[action], []) },
+        redeemer: { data: mConStr(escrowRedeemerIndex[action], []) },
       }),
       ...signers.map((address) => guard.pubKey({ address })),
       output({

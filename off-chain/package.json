@@ -30,13 +30,17 @@
     "typecheck": "tsc --noEmit",
     "prestart": "npm run bundle-blueprint",
     "start": "tsx src/cli.ts",
+    "preapi": "npm run bundle-blueprint",
+    "api": "tsx src/api/main.ts",
+    "api:openapi": "tsx -e 'import { openapi } from \"./src/api/openapi.ts\"; console.log(JSON.stringify(openapi, null, 2))'",
     "pretest": "npm run bundle-blueprint",
     "test": "vitest run"
   },
   "dependencies": {
     "@contracts-library/meshjs": "0.2.0",
     "@meshsdk/core": "2.0.1",
-    "dotenv": "^16.4.0"
+    "dotenv": "^16.4.0",
+    "fastify": "5.12.8"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
