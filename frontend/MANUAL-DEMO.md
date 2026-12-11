@@ -35,10 +35,17 @@ Open **http://127.0.0.1:5173/** in your existing browser. Use `127.0.0.1` in the
 1. Check for **Local Devnet** and **LOCAL DEMO**. Select **Renter**, choose **New deposit**, and enter an example rental label and `12.50`. The amount is denominated in **Test USD**. The review shows the 4 ADA reserve and transaction fee.
 2. Select **Sign transaction**, then **Submit transaction**. Wait for **Confirmed on chain**, open the confirmed deposit, and check that its state is **Funded**. The overview shows `12.5 Test USD` in protected funds.
 3. Open the deposit, switch to **Rental provider**, and choose **Confirm return**. Sign and submit. Open the confirmed deposit and check for **Returned**.
-4. Choose **Refund deposit**. Inside the same review, sign as **Renter**, switch to **Rental provider**, and sign again. Submit after both rows show **Witness collected**. The detail view shows **Settled** once the API observes the refund on chain. Open **Transaction details** or review the **Transaction history** to inspect the original deposit and settlement.
+4. Choose **Refund deposit** and sign as **Renter**. At **1/2 signatures collected**, use **Share preparation** and open the private link in a fresh browser profile or private window through the same tunnel. In the review choose **Rental provider**. Verify that the body hash and existing signature match the first session. Sign and submit at **2/2**. Both sessions can open the confirmed deposit. The detail view shows the refunded asset, returned ADA reserve, and confirmed transaction history. You can also switch demo participants inside a single review.
 5. Create a separate deposit for `7.50 Test USD`. Open a dispute from either participant. Check that the detail view shows **Disputed** and explains that funds may remain locked. Choose **Resolve dispute**, collect both witnesses in the same review, submit, and open the confirmed settlement.
 
 The role switch selects disposable local test identities. Browser-wallet consent and signing are a separate workflow.
+
+## Product Owner retest for DEV-005
+
+1. Repeat the cross-session refund above. Check the progression from zero signatures to both signatures and look for **Settled** in both sessions. Copy the original funding reference from **Transaction details** and check that it opens the deposit in another session.
+2. Leave a funding or refund review open until its timer expires. Both signing and submission should be disabled. Choose **Prepare again** if the action is still available. Confirm that the new body hash differs and that its signature count starts at zero.
+3. Open **Demo renter** and **Demo provider**. Verify the network, public address copy, separate test asset and ADA balances, and wallet-versus-escrow explanation. Then check an active deposit and both settlement types for the correct amounts, ADA reserve, lifecycle timeline, and history.
+4. At 360 or 390 px, open **How it works**, a wallet modal, and a review. Check that you can scroll to and use the signing, copy, and close controls. Try a well-formed unknown funding reference such as 64 zeroes followed by `#0` and check for the unknown-deposit message.
 
 ## Shut down or restart
 

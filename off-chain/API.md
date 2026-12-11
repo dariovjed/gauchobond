@@ -52,10 +52,20 @@ An error response has the form `{"error":{"code":"STALE_PLAN","message":"…","r
 
 ## Tracking and limits
 
+### Shared authorization and wallet holdings
+
+A newly created preparation may return `authorizationToken`. Its bearer scope is the specific `bodyHash` and `depositId`. `POST /v1/transactions/{hash}/authorization` takes `{ depositId, token }` and returns the immutable preparation, signed key hashes and phase. Add `witnessSet` to record one verified required vkey witness on that body. Extra witness data is discarded. Responses never return the token or retained witness CBOR. The legacy hash lookup still serves the unsigned draft for independent signers and does not disclose shared progress. A repeated build of an identical body does not reissue its sharing token.
+
+Use `{ bodyHash, authorization: { depositId, token } }` at `/v1/transactions/submit` to submit stored signatures, or use the original `{ bodyHash, witnessSets }` contract. A sharing code enables relay of that exact transaction only after all required signatures exist. It is not a signer credential. Share it privately. The frontend puts the capability in the URL fragment and keeps it out of localStorage and sessionStorage. The API keeps preparation progress in bounded process memory. Expired preparations reject new signatures and submission. Restart the approval flow with a fresh body after expiry, stale inputs or API restart.
+
+`GET /v1/wallets/{address}/balance` reads indexed UTxOs for one testnet key-controlled payment address. It returns decimal-string totals for the configured asset, lovelace, and ADA-only outputs. These totals exclude assets at escrow script addresses. They can include ADA usable for collateral or inputs used by an unconfirmed transaction. They are address holdings rather than a wallet-wide or spend-availability estimate.
+
+Deposit history includes the indexed confirmation time when supplied by the provider. It reports a fee input address only when every non-escrow input comes from the same known participant payment address.
+
 SQLite stores only the agreed funding references and the funding transaction validity deadline. The API registers an origin after verifying the renter's witness for a prepared funding transaction. Lookups re-read that exact output and verify each consuming input, escrow spend redeemer, continuation or payout on chain. An equivalent funded output at the same address has a separate identity. A payout must match the full renter address, carry the exact asset and ADA reserve, and identify the consumed UTxO in its receipt.
 
 The API follows up to 250 indexed script-address transactions when it needs to reconstruct a spent lineage. Missing or ambiguous evidence returns `LINEAGE_UNAVAILABLE`. Confirmation is an indexed inclusion and may be affected by a chain rollback. Keep the devnet running, and restart the API after resetting it so the reference store scopes records to the new genesis and asset.
 
-Preparations are in memory for up to five minutes and are constrained by their on-chain transaction validity interval. After a process restart, query confirmation and prepare a new body if needed. The validity interval governs the prepared transaction. Escrow funds have no timeout, and disputes can remain locked if the parties disagree.
+Preparations accept signatures for up to five minutes, subject to the on-chain validity interval. The bounded in-memory cache retains recent expired and submitted records for recovery and confirmation checks. After a process restart, query confirmation and prepare a new body if needed. The validity interval governs the prepared transaction. Escrow funds have no timeout, and disputes can remain locked if the parties disagree.
 
 The relay accepts only witnesses for transactions prepared by the current API process. The API targets a single instance without production authentication or cross-origin browser access. The [Preprod guide](PREPROD.md) tracks public-provider and lifecycle validation separately. No wallet secrets or private keys belong in API requests or configuration.
