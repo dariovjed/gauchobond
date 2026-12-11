@@ -42,11 +42,12 @@ Run `just demo` to start a disposable Yaci chain, API, local signing harness and
 
 ## Cardano Preprod
 
-Run `just frontend` with the [Preprod environment template](.env.example). The [deployment and validation guide](off-chain/PREPROD.md) records the validator, provider evidence, faucet instructions and transaction status.
+Run `just frontend` with the [Preprod environment template](.env.example). The [deployment and validation guide](off-chain/PREPROD.md) records the public transactions, confirmed funding, provider capabilities, and the API and frontend configuration.
 
 - Plutus V3 script hash `a3763e80569eab92a8ef46b329f504ca9f151f2823544749345e4552`
-- Derived Preprod address `addr_test1wz3hv05q2602hy4gaartx204qn9f79gl9q34g36fx30y25sfgqcsy`
-- Planned test asset policy `a3692c15497ff4b880e16be58ade3006c30f1e2602da3fd04a1d8f2e`. Mint and deployment confirmation are pending test ADA.
+- Preprod escrow address `addr_test1wz3hv05q2602hy4gaartx204qn9f79gl9q34g36fx30y25sfgqcsy`
+- Reference script UTxO `fe09eb52bf3a32eaf04ef29cb516dedd492cd28d60c8261c8aab179d32c63cc4#0`. [Preprod deployment transaction](https://preprod.cexplorer.io/tx/fe09eb52bf3a32eaf04ef29cb516dedd492cd28d60c8261c8aab179d32c63cc4)
+- Test asset `GB-PREPROD-TEST`, policy `a3692c15497ff4b880e16be58ade3006c30f1e2602da3fd04a1d8f2e`. [Preprod test asset](https://preprod.cexplorer.io/asset/asset1xx409wjd3ddnz70vtwmrheqhlfv2ccz6h9zn09)
 
 ## Development
 
@@ -98,4 +99,4 @@ just test-integration
 
 ## Network
 
-The Docker baseline uses the local chain's slot configuration and network magic **42**. For future public-network work, `CARDANO_NETWORK` selects the network and the provider adapter reads its configuration from the environment. Local tests require no public provider account.
+The Docker baseline uses the local chain's slot configuration and network magic **42**. The public validation uses `GAUCHOBOND_NETWORK=preprod` with network magic **1** and the Koios provider. Local tests require no public provider account.
