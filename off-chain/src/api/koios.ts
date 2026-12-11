@@ -1,5 +1,5 @@
 import { cst, KoiosProvider, ProviderError, resolveTxHash, type IEvaluator, type UTxO } from "@meshsdk/core";
-import type { ApiChain, ChainTransaction } from "./chain.js";
+import { confirmationTime, type ApiChain, type ChainTransaction } from "./chain.js";
 import { chainUnavailable, hashPattern, lineageUnavailable } from "./contracts.js";
 
 export const KOIOS_PREPROD = "https://preprod.koios.rest/api/v1/";
@@ -235,7 +235,7 @@ export class KoiosApiChain extends KoiosProvider implements ApiChain {
       this.cborByHash.set(hash, tx);
       if (this.cborByHash.size > 250) this.cborByHash.delete(this.cborByHash.keys().next().value!);
     }
-    return { hash, blockHeight: integer(meta.block_height), slot: integer(meta.absolute_slot), valid, inputs, outputs: valid ? transactionOutputs(tx, hash) : [] };
+    return { hash, blockHeight: integer(meta.block_height), slot: integer(meta.absolute_slot), confirmedAt: confirmationTime(meta.tx_timestamp), valid, inputs, outputs: valid ? transactionOutputs(tx, hash) : [] };
   }
 
   override async fetchUTxOs(hash: string, index?: number) {

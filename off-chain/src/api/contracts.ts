@@ -9,7 +9,10 @@ export type Operation = "fund" | "return" | "refund" | "dispute" | "resolve";
 export type Transition = Exclude<Operation, "fund">;
 export type FundingBody = { renter: string; provider: string; quantity: string; reserveLovelace?: string };
 export type TransitionBody = { payer: string; currentRef: string };
-export type SubmissionBody = { bodyHash: string; witnessSets: string[] };
+export type AuthorizationAccess = { depositId: string; token: string };
+export type AuthorizationRequest = AuthorizationAccess & { witnessSet?: string };
+export type SubmissionBody = { bodyHash: string; witnessSets?: string[]; authorization?: AuthorizationAccess };
+export type WalletBalance = { network: ApiNetwork; address: string; asset: AssetId; quantity: string; lovelace: string; adaOnlyLovelace: string };
 
 export type DepositTermsDto = {
   renter: string;
@@ -18,7 +21,7 @@ export type DepositTermsDto = {
   quantity: string;
   reserveLovelace: string;
 };
-export type HistoryEntry = { operation: Operation; transactionHash: string; outputRef: string };
+export type HistoryEntry = { operation: Operation; transactionHash: string; outputRef: string; confirmedAt?: string; feeInputAddress?: string };
 export type DepositView = {
   id: string;
   state: EscrowState | "pending" | "settled";
@@ -43,7 +46,9 @@ export type Preparation = {
   collateral: { inputs: string[]; atRiskLovelace: string } | null;
   validity: { invalidBefore: number | null; invalidHereafter: number };
   expiresAt: string;
+  authorizationToken?: string;
 };
+export type AuthorizationProgress = { preparation: Preparation; signedKeys: string[]; phase: "collecting" | "expired" | "submitted" };
 export type Confirmation = {
   hash: string;
   status: "unconfirmed" | "submitted" | "confirmed" | "invalid";

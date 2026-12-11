@@ -3,12 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deserializeAddress, guard, MeshWallet, mint, output, resolveNativeScriptHash, stringToHex, TxBuilder, YaciProvider } from "@meshsdk/core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { hasBundledBlueprint } from "./contract.js";
 import { EscrowTransactions } from "./escrow.js";
 import { waitForTx } from "./node.js";
 import { YaciApiChain } from "./api/chain.js";
-import { formatRef, parseRef, type Confirmation, type DepositView, type Preparation } from "./api/contracts.js";
+import { formatRef, parseRef, type AuthorizationProgress, type Confirmation, type DepositView, type Preparation, type WalletBalance } from "./api/contracts.js";
 import { FundingReferences } from "./api/deposits.js";
 import { createApi } from "./api/http.js";
 import { EscrowService } from "./api/service.js";
@@ -84,7 +84,7 @@ async function fundedWallet(provider: YaciProvider) {
       ...(payload !== undefined && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }),
     });
     const json = await response.json();
-    expect(response.status, JSON.stringify(json)).toBe(expected);
+    expect(response.status, `${path} ${json.error?.code ?? ""}`).toBe(expected);
     return json as T;
   }
 
@@ -93,6 +93,8 @@ async function fundedWallet(provider: YaciProvider) {
   const signedBy = (draft: Preparation, signer: typeof renter) => signer.wallet.signTxWitnesses(draft.unsignedCbor, [signer.keyHash]);
   const submit = (bodyHash: string, witnessSets: string[], expected = 202) =>
     request<{ hash: string; status: string; duplicate: boolean; error?: { code: string } }>("/v1/transactions/submit", expected, { bodyHash, witnessSets });
+  const shared = (draft: Preparation) => ({ depositId: draft.depositId, token: draft.authorizationToken! });
+  const sharePath = (draft: Preparation) => `/v1/transactions/${draft.bodyHash}/authorization`;
 
   async function confirm(hash: string, label: string) {
     await expect.poll(async () => (await request<Confirmation>(`/v1/transactions/${hash}`)).status, { timeout: 45_000, interval: 350 }).toBe("confirmed");
@@ -160,19 +162,33 @@ async function fundedWallet(provider: YaciProvider) {
 
     const currentRef = returning.expectedOutputRef;
     const refund = await request<Preparation>(preparePath(id, "refund"), 200, { payer: renter.address, currentRef });
-    expect(await request<Preparation>(`/v1/transactions/${refund.bodyHash}/preparation`)).toEqual(refund);
+    const { authorizationToken, ...unsigned } = refund;
+    expect(Boolean(authorizationToken)).toBe(true);
+    const publicDraft = await request<Preparation>(`/v1/transactions/${refund.bodyHash}/preparation`);
+    expect(publicDraft.authorizationToken).toBeUndefined();
+    expect(publicDraft).toEqual(unsigned);
     expect(Date.parse(refund.expiresAt)).toBeGreaterThan(Date.now());
     const competing = await request<Preparation>(preparePath(id, "refund"), 200, { payer: provider.address, currentRef });
     const renterWitness = await signedBy(refund, renter);
     const providerWitness = await signedBy(refund, provider);
     const competingWitnesses = await Promise.all([signedBy(competing, renter), signedBy(competing, provider)]);
     expect(refund.bodyHash).not.toBe(competing.bodyHash);
+    const scope = shared(refund);
+    expect(await request(sharePath(refund), 404, { ...scope, depositId: fakeRef })).toMatchObject({ error: { code: "PLAN_NOT_FOUND" } });
+    expect(await request(sharePath(competing), 404, scope)).toMatchObject({ error: { code: "PLAN_NOT_FOUND" } });
+    expect(await request(sharePath(refund), 400, { ...scope, token: "invalid" })).toMatchObject({ error: { code: "INVALID_REQUEST" } });
+    expect(await request(sharePath(refund), 422, { ...scope, witnessSet: competingWitnesses[0] })).toMatchObject({ error: { code: "INVALID_WITNESS" } });
+    const first = await request<AuthorizationProgress>(sharePath(refund), 200, { ...scope, witnessSet: renterWitness });
+    expect(first).toEqual({ preparation: unsigned, signedKeys: [renter.keyHash], phase: "collecting" });
+    expect(await request("/v1/transactions/submit", 422, { bodyHash: refund.bodyHash, authorization: scope })).toMatchObject({ error: { code: "MISSING_SIGNATURES" } });
     expect((await submit(refund.bodyHash, [renterWitness], 422)).error?.code).toBe("MISSING_SIGNATURES");
     expect((await submit(refund.bodyHash, [providerWitness], 422)).error?.code).toBe("MISSING_SIGNATURES");
     expect((await submit(refund.bodyHash, [competingWitnesses[0], providerWitness], 422)).error?.code).toBe("INVALID_WITNESS");
     expect((await submit(refund.bodyHash, ["00"], 400)).error?.code).toBe("INVALID_WITNESS_CBOR");
+    expect((await request<AuthorizationProgress>(sharePath(refund), 200, { ...scope, witnessSet: providerWitness })).signedKeys).toEqual([renter.keyHash, provider.keyHash]);
     const firstAndDuplicate = await Promise.all([
-      submit(refund.bodyHash, [renterWitness, providerWitness]), submit(refund.bodyHash, [providerWitness, renterWitness]),
+      request<{ duplicate: boolean }>("/v1/transactions/submit", 202, { bodyHash: refund.bodyHash, authorization: scope }),
+      submit(refund.bodyHash, [providerWitness, renterWitness]),
     ]);
     expect(firstAndDuplicate.map(({ duplicate }) => duplicate).sort()).toEqual([false, true]);
     await confirm(refund.bodyHash, "MUTUAL_REFUND");
@@ -205,4 +221,23 @@ async function fundedWallet(provider: YaciProvider) {
     await confirm(resolution.bodyHash, "DISPUTE_RESOLVED");
     await payout(resolution, currentRef, "7500000");
   }, 150_000);
+
+  it("rejects expired shared signatures and reports exact indexed wallet holdings", async () => {
+    const draft = await request<Preparation>("/v1/deposits/prepare", 200, { renter: renter.address, provider: provider.address, quantity: "1230000" });
+    const witness = await signedBy(draft, renter);
+    const access = shared(draft);
+    await request(sharePath(draft), 200, { ...access, witnessSet: witness });
+    const mock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(draft.expiresAt) + 1);
+    try {
+      expect(await request(sharePath(draft), 200, access)).toMatchObject({ phase: "expired" });
+      expect(await request(sharePath(draft), 409, { ...access, witnessSet: witness })).toMatchObject({ error: { code: "STALE_PLAN" } });
+      expect(await request("/v1/transactions/submit", 409, { bodyHash: draft.bodyHash, authorization: access })).toMatchObject({ error: { code: "STALE_PLAN" } });
+    } finally { mock.mockRestore(); }
+    const actual = await chain.fetchAddressUTxOs(renter.address);
+    const totals = new Map<string, bigint>();
+    for (const { output } of actual) for (const { unit, quantity } of output.amount) totals.set(unit, (totals.get(unit) ?? 0n) + BigInt(quantity));
+    expect(await request<WalletBalance>(`/v1/wallets/${renter.address}/balance`)).toMatchObject({ network: "local", address: renter.address,
+      quantity: String(totals.get(policyId + assetName) ?? 0n), lovelace: String(totals.get("lovelace") ?? 0n) });
+    expect(await request(depositPath(`${"0".repeat(64)}#0`), 404)).toMatchObject({ error: { code: "DEPOSIT_NOT_FOUND" } });
+  }, 45_000);
 });

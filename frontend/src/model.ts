@@ -36,7 +36,7 @@ export function parseAmount(text: string, decimals: number) {
   return amount.toString();
 }
 
-export function eligibleActions(deposit: DepositView, identity?: Identity): Transition[] {
+export function eligibleActions(deposit: DepositView, identity?: Pick<Identity, "address">): Transition[] {
   if (!identity || !deposit.currentRef || !deposit.terms) return [];
   const renter = deposit.terms.renter === identity.address;
   const provider = deposit.terms.provider === identity.address;

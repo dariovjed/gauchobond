@@ -5,6 +5,7 @@ export type ChainTransaction = {
   hash: string;
   slot: number;
   blockHeight: number;
+  confirmedAt?: string;
   valid: boolean;
   inputs: UTxO[];
   outputs: UTxO[];
@@ -19,6 +20,10 @@ export type ApiChain = IFetcher & IEvaluator & ISubmitter & {
 };
 
 const hash = new RegExp(hashPattern);
+export function confirmationTime(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 8_640_000_000_000
+    ? new Date(value * 1000).toISOString() : undefined;
+}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -53,6 +58,8 @@ function readOutput(row: Record<string, unknown>): UTxO {
 
 /** Mesh handles evaluation and submission. Strict index reads distinguish 404s from outages. */
 export class YaciApiChain extends YaciProvider implements ApiChain {
+  private readonly blockTimes = new Map<string, Promise<string | undefined>>();
+
   constructor(private readonly baseUrl: URL) {
     super(baseUrl.toString());
   }
@@ -104,14 +111,32 @@ export class YaciApiChain extends YaciProvider implements ApiChain {
     const outputs = rows(data.outputs).map(readOutput);
     if (outputs.some(({ input }) => input.txHash !== txHash) ||
         new Set(outputs.map(({ input }) => input.outputIndex)).size !== outputs.length) throw chainUnavailable();
+    const slot = integer(data.slot);
+    const blockHeight = integer(data.block_height);
     return {
       hash: txHash,
-      slot: integer(data.slot),
-      blockHeight: integer(data.block_height),
+      slot,
+      blockHeight,
+      confirmedAt: data.invalid ? undefined : await this.blockTime(blockHeight, slot),
       valid: !data.invalid,
       inputs: rows(data.inputs).map(readOutput),
       outputs,
     };
+  }
+
+  private blockTime(height: number, slot: number) {
+    const key = `${height}:${slot}`;
+    const cached = this.blockTimes.get(key);
+    if (cached) return cached;
+    const result = this.read(`blocks/${height}`, true).then((data) =>
+      isRecord(data) && data.height === height && data.slot === slot ? confirmationTime(data.time) : undefined,
+    ).catch(() => undefined).then((time) => {
+      if (!time) this.blockTimes.delete(key);
+      return time;
+    });
+    this.blockTimes.set(key, result);
+    if (this.blockTimes.size > 256) this.blockTimes.delete(this.blockTimes.keys().next().value!);
+    return result;
   }
 
   override async fetchAddressUTxOs(address: string, asset?: string): Promise<UTxO[]> {

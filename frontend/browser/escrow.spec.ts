@@ -3,6 +3,7 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { DepositView, Preparation } from "../../off-chain/src/api/contracts.js";
+import { formatAmount } from "../src/model.js";
 
 const site = process.env.DEV003_WEB_URL!;
 const indexer = process.env.INDEXER_URL;
@@ -85,9 +86,13 @@ async function sign(page: Page, draft: Preparation, role: "renter" | "provider")
   const response = page.waitForResponse((item) => item.url() === `${site}/local-demo/sign` && item.request().method() === "POST");
   await modalButton(page, "Sign transaction").click();
   const result = await response;
-  expect(result.request().postDataJSON()).toEqual({ bodyHash: draft.bodyHash, role });
+  expect(result.request().postDataJSON()).toEqual({ bodyHash: draft.bodyHash, role, authorization: access(draft) });
   expect(result.ok()).toBe(true);
   return (await result.json() as { witnessSet: string }).witnessSet;
+}
+
+function access(draft: Preparation) {
+  return { depositId: draft.depositId, token: draft.authorizationToken! };
 }
 
 async function submit(page: Page, draft: Preparation, witnessSets: string[]) {
@@ -95,7 +100,8 @@ async function submit(page: Page, draft: Preparation, witnessSets: string[]) {
   await modalButton(page, "Submit transaction").click();
   const response = await submitted;
   expect(response.status()).toBe(202);
-  expect(response.request().postDataJSON()).toEqual({ bodyHash: draft.bodyHash, witnessSets });
+  expect(witnessSets).toHaveLength(draft.requiredSigners.length);
+  expect(response.request().postDataJSON()).toEqual({ bodyHash: draft.bodyHash, authorization: access(draft) });
   await expect(modal(page).getByRole("status").filter({ hasText: /Checking transaction confirmation|Awaiting confirmation|awaiting confirmation/ })).toBeVisible();
   await expect(modal(page).getByText("Confirmed on chain", { exact: true })).toBeVisible(readyTimeout);
   console.info(`DEV003.1 ${draft.operation} ${draft.bodyHash}`);
@@ -170,6 +176,7 @@ async function safeStorage(page: Page) {
 
 test("desktop funds a deposit, confirms return and settles the exact mutual refund", async ({ page, browser }, info) => {
   const failures = collectRuntime(page);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await start(page);
   console.info(`DEV003.1 browser ${browser.version()} (${process.arch}); viewport 1440 × 900`);
   await expect(page.getByRole("heading", { name: "No deposits yet" })).toBeVisible();
@@ -213,23 +220,60 @@ test("desktop funds a deposit, confirms return and settles the exact mutual refu
   await button(page, "Renter").click();
   const refund = await prepare(page, "Refund deposit");
   expect(refund.currentRef).toBe(returnedState.currentRef);
+  await expect(modal(page).getByText("0/2 signatures collected")).toBeVisible();
   const renterWitness = await sign(page, refund, "renter");
   await expect(modal(page).getByText("Witness collected")).toHaveCount(1);
   await rejectSingleWitness(page, refund, renterWitness);
   await screenshot(page, info, "05-mutual-signature-pending");
   await checkA11y(page);
-  await modalButton(page, "Rental provider").click();
-  const witnesses = [renterWitness, await sign(page, refund, "provider")];
-  await submit(page, refund, witnesses);
+  await modalButton(page, "Share preparation").click();
+  const link = await modal(page).getByLabel("Shared value").inputValue();
+  expect((await page.evaluate(() => navigator.clipboard.readText())) === link).toBe(true);
+  expect(new URL(link).searchParams.get("prepare")).toBe(refund.bodyHash);
+  const providerContext = await browser.newContext({ baseURL: site, viewport: { width: 1440, height: 900 } });
+  const providerPage = await providerContext.newPage();
+  const otherFailures = collectRuntime(providerPage);
+  let witnesses: string[];
+  try {
+    const scoped = providerPage.waitForResponse((response) => response.url().endsWith(`/${refund.bodyHash}/authorization`) && response.ok());
+    await providerPage.goto(link);
+    const recovered = await (await scoped).json();
+    expect(recovered.preparation.unsignedCbor).toBe(refund.unsignedCbor);
+    expect(recovered.preparation.depositId).toBe(refund.depositId);
+    expect(recovered.preparation.authorizationToken).toBeUndefined();
+    expect(recovered.signedKeys).toHaveLength(1);
+    await expect(modal(providerPage).getByText("1/2 signatures collected")).toBeVisible();
+    await expect(modal(providerPage).getByText("Next approval: Rental provider.")).toBeVisible();
+    await modalButton(providerPage, "Rental provider").click();
+    witnesses = [renterWitness, await sign(providerPage, refund, "provider")];
+    await expect(modal(providerPage).getByText("2/2 signatures collected")).toBeVisible();
+    await screenshot(providerPage, info, "10-authorization-complete");
+    await submit(providerPage, refund, witnesses);
+    await openConfirmed(providerPage, refund, "Settled");
+    await safeStorage(providerPage);
+    expect(otherFailures).toEqual([]);
+  } finally { await providerContext.close(); }
+  await expect(modal(page).getByText("Confirmed on chain", { exact: true })).toBeVisible(readyTimeout);
+  await page.clock.install();
+  await page.clock.fastForward(310_000);
+  await expect(modal(page).getByRole("timer")).toHaveCount(0);
+  await expect(modal(page).getByText(/This preparation expired/)).toHaveCount(0);
   const duplicate = await page.request.post("/api/v1/transactions/submit", { data: { bodyHash: refund.bodyHash, witnessSets: witnesses } });
   expect(duplicate.status()).toBe(202);
   expect(await duplicate.json()).toMatchObject({ hash: refund.bodyHash, duplicate: true });
   const settled = await openConfirmed(page, refund, "Settled");
   await assertPayout(page, refund, settled, "12500000", escrow);
+  await expect(page.getByText("Refunded amount", { exact: true })).toBeVisible();
+  await expect(page.getByText("Returned ADA reserve · 4 ADA", { exact: true })).toBeVisible();
+  await expect(page.getByText("Protected amount", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".history-list time")).toHaveCount(3);
   await expect(button(page, "Refund deposit")).toHaveCount(0);
   const replay = await page.request.post(`${addressPath(fund.depositId)}/refund/prepare`, { data: { payer: fund.terms.renter, currentRef: refund.currentRef } });
   expect(replay.status()).toBe(409);
   await screenshot(page, info, "06-refund-confirmed");
+  await page.getByText("Transaction details", { exact: true }).click();
+  await button(page, "Copy original funding reference").click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fund.depositId);
   await page.reload();
   await page.getByRole("button", { name: "View DEMO-REFUND" }).click();
   await expect(page.locator(".detail .state")).toHaveText("Settled");
@@ -273,9 +317,14 @@ test("mobile protects a disputed deposit until both roles authorize the exact re
   await submit(page, resolution, [renterWitness, await sign(page, resolution, "provider")]);
   const settled = await openConfirmed(page, resolution, "Settled");
   await assertPayout(page, resolution, settled, "7500000", escrow);
-  await expect(page.getByText("Dispute resolved", { exact: true })).toBeVisible();
+  await expect(page.locator(".history-list").getByText("Dispute resolved", { exact: true })).toBeVisible();
   await layout(page);
   await screenshot(page, info, "08-dispute-resolved");
+  await page.setViewportSize({ width: 360, height: 844 });
+  await page.getByText("Transaction details", { exact: true }).click();
+  await expect(button(page, "Copy original funding reference")).toBeVisible();
+  await expect(button(page, "Copy settlement output reference")).toBeVisible();
+  await layout(page);
   await safeStorage(page);
   expect(failures).toEqual([]);
 });
@@ -310,4 +359,80 @@ test("browser explains a failed API connection and recovers on retry", async ({ 
   await expect(button(page, "Demo renter")).toBeVisible();
   await expect(alert).toHaveCount(0);
   await expect(button(page, "New deposit")).toBeEnabled();
+});
+
+test("expired funding preparation can be replaced without copying an earlier approval", async ({ page }, info) => {
+  await page.clock.install();
+  await start(page);
+  await button(page, "New deposit").click();
+  const expired = await prepareFunding(page, "REPLACE-PREPARATION", "2.25");
+  await sign(page, expired, "renter");
+  await expect(modal(page).getByText("1/1 signatures collected")).toBeVisible();
+  await page.clock.fastForward(310_000);
+  await expect(modal(page).getByRole("timer")).toHaveText("Expired");
+  await expect(modalButton(page, "Signed")).toBeDisabled();
+  await expect(modalButton(page, "Submit transaction")).toBeDisabled();
+  await modalButton(page, "Prepare again").scrollIntoViewIfNeeded();
+  await screenshot(page, info, "11-expired-preparation");
+  await expect.poll(async () => (await (await page.request.get("/api/ready")).json()).slot).toBeGreaterThan(expired.validity.invalidHereafter - 300);
+  const response = page.waitForResponse((item) => item.url() === `${site}/local-demo/fund` && item.request().method() === "POST");
+  await modalButton(page, "Prepare again").click();
+  const fresh = await (await response).json() as Preparation;
+  expect(fresh.bodyHash).not.toBe(expired.bodyHash);
+  expect(fresh.terms).toEqual(expired.terms);
+  await page.clock.setFixedTime(new Date());
+  await expect(modal(page).getByText("0/1 signatures collected")).toBeVisible();
+  await expect(modalButton(page, "Sign transaction")).toBeEnabled();
+  await expect(modalButton(page, "Submit transaction")).toBeDisabled();
+  await safeStorage(page);
+});
+
+test("360 px wallet, sharing, lookup and guide remain usable and use provider holdings", async ({ page }, info) => {
+  await page.setViewportSize({ width: 360, height: 844 });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await start(page);
+  const participants = await (await page.request.get("/local-demo/participants")).json();
+  const { asset } = await (await page.request.get("/api/ready")).json();
+  for (const role of ["renter", "provider"] as const) {
+    if (role === "provider") await button(page, "Rental provider").click();
+    const address = participants[role].address as string;
+    const response = await page.request.get(`${indexer}addresses/${address}/utxos?count=100`);
+    expect(response.ok()).toBe(true);
+    const holdings = (await response.json() as { amount: { unit: string; quantity: string }[] }[]).flatMap(({ amount }) => amount);
+    const sum = (unit: string) => holdings.filter((item) => item.unit === unit).reduce((total, item) => total + BigInt(item.quantity), 0n).toString();
+    const indexed = page.waitForResponse((item) => item.url() === `${site}/api/v1/wallets/${address}/balance`);
+    await button(page, `Demo ${role}`).click();
+    const appResponse = await indexed;
+    const summary = await appResponse.json();
+    expect(appResponse.status(), String(summary.error?.code ?? "")).toBe(200);
+    expect(summary).toMatchObject({ network: "local", address, asset, quantity: sum(asset.policyId + asset.assetName), lovelace: sum("lovelace") });
+    await expect(modal(page).getByText(`${formatAmount(sum(asset.policyId + asset.assetName), 6)} Test USD`)).toBeVisible();
+    await expect(modal(page).getByText(`${formatAmount(sum("lovelace"), 6)} ADA`, { exact: true }).first()).toBeVisible();
+    await modalButton(page, "Copy wallet address").click();
+    await expect(modal(page).getByRole("status")).toHaveText("Copied to clipboard.");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(address);
+    await layout(page);
+    await checkA11y(page);
+    if (role === "renter") await screenshot(page, info, "12-wallet-mobile");
+    await modalButton(page, "Close dialog").click();
+  }
+  await button(page, "Track a deposit").click();
+  const field = modal(page).getByLabel("Funding reference");
+  await field.fill("malformed");
+  await modalButton(page, "Find deposit").click();
+  await expect(modal(page).getByRole("alert")).toContainText("hash#index");
+  await field.fill(`${"0".repeat(64)}#0`);
+  await modalButton(page, "Find deposit").click();
+  await expect(modal(page).getByRole("alert")).toContainText("not registered");
+  await modal(page).getByLabel("Preparation link or sharing code").fill("invalid");
+  await modalButton(page, "Open preparation").click();
+  await expect(modal(page).getByRole("alert")).toContainText("valid preparation link");
+  await modalButton(page, "Close dialog").click();
+  await button(page, "How it works").click();
+  await expect(modal(page).getByText("Receive the funds")).toBeVisible();
+  await expect(modal(page).getByText(/Funds may remain locked/)).toBeVisible();
+  await layout(page);
+  await checkA11y(page);
+  await screenshot(page, info, "13-how-it-works-mobile");
+  await safeStorage(page);
 });

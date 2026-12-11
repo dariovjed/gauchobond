@@ -1,10 +1,11 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { cst, deserializeAddress, networkConfig, ProviderError, TxBuilder, validity, type BuiltTx, type NetworkInput, type TxPart } from "@meshsdk/core";
 import { DEFAULT_ESCROW_RESERVE, escrowPaymentAddress, EscrowTransactions, type EscrowTransition } from "../escrow.js";
 import type { ApiChain } from "./chain.js";
 import {
   ApiError, chainUnavailable, formatRef, parseRef, permitsTransition,
   type ApiNetwork, type AssetId, type Confirmation, type DepositTermsDto, type FundingBody,
-  type Operation, type Preparation, type SubmissionBody, type Transition, type TransitionBody,
+  type AuthorizationAccess, type AuthorizationProgress, type AuthorizationRequest, type Operation, type Preparation, type SubmissionBody, type Transition, type TransitionBody, type WalletBalance,
 } from "./contracts.js";
 import { DepositLineage, type FundingReferences } from "./deposits.js";
 
@@ -16,6 +17,8 @@ type Plan = {
   tx: BuiltTx;
   draft: Preparation;
   expiresAt: number;
+  token: string;
+  witnesses: Map<string, string>;
   delivery?: Promise<Submission>;
   sent?: Submission;
 };
@@ -86,6 +89,24 @@ export class EscrowService {
 
   lookup(id: string) { return this.lineage.lookup(id); }
 
+  async balance(value: string): Promise<WalletBalance> {
+    const address = keyAddress(value);
+    const unit = this.asset.policyId + this.asset.assetName;
+    let quantity = 0n, lovelace = 0n, adaOnlyLovelace = 0n;
+    for (const { output } of await this.chain.fetchAddressUTxOs(address)) {
+      if (output.address !== address) throw chainUnavailable();
+      for (const amount of output.amount) {
+        if (!/^\d+$/.test(amount.quantity)) throw chainUnavailable();
+        if (amount.unit === unit) quantity += BigInt(amount.quantity);
+        if (amount.unit === "lovelace") {
+          lovelace += BigInt(amount.quantity);
+          if (output.amount.length === 1) adaOnlyLovelace += BigInt(amount.quantity);
+        }
+      }
+    }
+    return { network: this.network, address, asset: this.asset, quantity: String(quantity), lovelace: String(lovelace), adaOnlyLovelace: String(adaOnlyLovelace) };
+  }
+
   close() { this.origins.close(); }
 
   async fund(body: FundingBody) {
@@ -153,12 +174,11 @@ export class EscrowService {
       validity: { invalidBefore: tx.validity?.invalidBefore ?? null, invalidHereafter },
       expiresAt: new Date(now + ttlMs).toISOString(),
     };
-    for (const [hash, plan] of this.plans) if (!plan.delivery && plan.expiresAt <= now) this.plans.delete(hash);
-    if (!this.plans.has(tx.txHash)) {
-      if (this.plans.size >= maxPlans) throw new ApiError(429, "PLAN_LIMIT", "The API has too many active transaction preparations. Retry shortly.");
-      this.plans.set(tx.txHash, { tx, draft, expiresAt: now + ttlMs });
-    }
-    return draft;
+    for (const [hash, plan] of this.plans) if (!plan.delivery && plan.expiresAt + ttlMs <= now) this.plans.delete(hash);
+    if (this.plans.size >= maxPlans) throw new ApiError(429, "PLAN_LIMIT", "The API has too many active transaction preparations. Retry shortly.");
+    const token = randomBytes(32).toString("hex");
+    this.plans.set(tx.txHash, { tx, draft, token, witnesses: new Map(), expiresAt: now + ttlMs });
+    return { ...draft, authorizationToken: token };
   }
 
   preparation(hash: string): Preparation {
@@ -174,17 +194,58 @@ export class EscrowService {
     return { hash, status: this.plans.get(hash)?.sent ? "submitted" : "unconfirmed", blockHeight: null, slot: null };
   }
 
+  private authorized(hash: string, access: AuthorizationAccess) {
+    const plan = this.plans.get(hash);
+    if (!plan || plan.draft.depositId !== access.depositId || !/^[0-9a-f]{64}$/.test(access.token) ||
+        !timingSafeEqual(Buffer.from(plan.token, "hex"), Buffer.from(access.token, "hex"))) {
+      throw new ApiError(404, "PLAN_NOT_FOUND", "This sharing code does not match the deposit preparation.");
+    }
+    return plan;
+  }
+
+  async authorization(hash: string, access: AuthorizationRequest): Promise<AuthorizationProgress> {
+    const plan = this.authorized(hash, access);
+    if (access.witnessSet !== undefined) {
+      if (plan.sent || plan.delivery || plan.expiresAt <= Date.now() || (await this.chain.tip()).slot >= plan.draft.validity.invalidHereafter) {
+        throw stale("This preparation no longer accepts signatures. Check the deposit before preparing again.");
+      }
+      const { keyHash, witnessSet } = this.verifyPartialWitness(plan, access.witnessSet);
+      if (plan.sent || plan.delivery || plan.expiresAt <= Date.now()) throw stale();
+      plan.witnesses.set(keyHash, witnessSet);
+    }
+    return { preparation: plan.draft, signedKeys: [...plan.witnesses.keys()], phase: plan.sent || plan.delivery ? "submitted" : plan.expiresAt <= Date.now() ? "expired" : "collecting" };
+  }
+
+  private verifyPartialWitness(plan: Plan, value: string) {
+    let set: ReturnType<typeof cst.TransactionWitnessSet.fromCbor>;
+    try { set = cst.TransactionWitnessSet.fromCbor(cst.HexBlob(value)); }
+    catch { throw new ApiError(400, "INVALID_WITNESS_CBOR", "Provide a Cardano transaction witness encoded as CBOR hex."); }
+    const pair = set.vkeys()?.values();
+    const witness = pair?.length === 1 ? pair[0] : undefined;
+    const key = witness && cst.Ed25519PublicKey.fromHex(witness.vkey());
+    const keyHash = key?.hash().hex();
+    if (!witness || !keyHash || !plan.draft.requiredSigners.some((signer) => signer.keyHash === keyHash) ||
+        !key?.verify(cst.Ed25519Signature.fromHex(witness.signature()), cst.HexBlob(plan.draft.bodyHash))) {
+      throw new ApiError(422, "INVALID_WITNESS", "Provide one valid required participant signature for this exact transaction body.");
+    }
+    // Keep only the verified key witness. A wallet cannot attach unrelated witness data to shared progress.
+    const witnessSet = cst.TransactionWitnessSet.fromCore({ signatures: new Map([[witness.vkey(), witness.signature()]]) }).toCbor();
+    return { keyHash, witnessSet };
+  }
+
   async submit(body: SubmissionBody): Promise<Submission> {
-    const plan = this.plans.get(body.bodyHash);
+    const plan = body.authorization ? this.authorized(body.bodyHash, body.authorization) : this.plans.get(body.bodyHash);
     if (!plan) throw new ApiError(404, "PLAN_NOT_FOUND", "Only a transaction prepared by this API can be submitted here.");
     if (!plan.sent && plan.expiresAt <= Date.now()) throw stale("This preparation expired. Prepare a new body and collect new signatures.");
+    const witnesses = body.authorization ? [...plan.witnesses.values()] : body.witnessSets ?? [];
+    if (!witnesses.length) throw new ApiError(422, "MISSING_SIGNATURES", "Collect witnesses from every required signer before submitting.");
     const tx = await this.builder.restore(plan.tx.toJSON());
     try {
-      for (const witness of body.witnessSets) cst.TransactionWitnessSet.fromCbor(cst.HexBlob(witness));
+      for (const witness of witnesses) cst.TransactionWitnessSet.fromCbor(cst.HexBlob(witness));
     } catch {
       throw new ApiError(400, "INVALID_WITNESS_CBOR", "Provide Cardano transaction witness sets encoded as CBOR hex.");
     }
-    try { await tx.addWitnesses(...body.witnessSets); }
+    try { await tx.addWitnesses(...witnesses); }
     catch { throw new ApiError(422, "INVALID_WITNESS", "A witness does not verify against this prepared transaction body."); }
     if (!tx.signedTx) {
       throw new ApiError(422, "MISSING_SIGNATURES", "Collect witnesses from every required signer before submitting.");

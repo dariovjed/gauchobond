@@ -63,6 +63,13 @@ function compareRefs(a: EscrowRef, b: EscrowRef) {
   return a.txHash === b.txHash ? a.outputIndex - b.outputIndex : a.txHash < b.txHash ? -1 : 1;
 }
 
+function evidence(transaction: ChainTransaction, terms: DepositTermsDto, escrow?: EscrowRef) {
+  const inputs = transaction.inputs.filter(({ input }) => !escrow || compareRefs(input, escrow) !== 0);
+  const first = inputs[0]?.output.address;
+  const feeInputAddress = first && (first === terms.renter || first === terms.provider) && inputs.every(({ output }) => output.address === first) ? first : undefined;
+  return { ...(transaction.confirmedAt && { confirmedAt: transaction.confirmedAt }), ...(feeInputAddress && { feeInputAddress }) };
+}
+
 export class DepositLineage {
   constructor(
     private readonly chain: ApiChain,
@@ -100,7 +107,7 @@ export class DepositLineage {
 
     let deposit: EscrowDeposit = initial;
     const terms = termsDto(initial);
-    const history: HistoryEntry[] = [{ operation: "fund", transactionHash: root.txHash, outputRef: id }];
+    const history: HistoryEntry[] = [{ operation: "fund", transactionHash: root.txHash, outputRef: id, ...evidence(funding, terms) }];
     const unspent = new Set((await this.chain.fetchAddressUTxOs(this.escrow.address)).map(({ input }) => formatRef(input)));
     const transactions = new Map<string, ChainTransaction>();
     const scriptHash = deserializeAddress(this.escrow.address).scriptHash;
@@ -131,7 +138,7 @@ export class DepositLineage {
         const payouts = spend.outputs.filter((output) => matchingPayout(output, current));
         if (payouts.length !== 1) throw lineageUnavailable();
         const settlementRef = formatRef(payouts[0].input);
-        history.push({ operation, transactionHash: spend.hash, outputRef: settlementRef });
+        history.push({ operation, transactionHash: spend.hash, outputRef: settlementRef, ...evidence(spend, terms, current.ref) });
         return { id, state: "settled", currentRef: null, settlementRef, terms, history };
       }
 
@@ -146,7 +153,7 @@ export class DepositLineage {
         throw lineageUnavailable();
       }
       deposit = successors[0];
-      history.push({ operation, transactionHash: spend.hash, outputRef: formatRef(deposit.ref) });
+      history.push({ operation, transactionHash: spend.hash, outputRef: formatRef(deposit.ref), ...evidence(spend, terms, current.ref) });
     }
     return { id, state: deposit.state, currentRef: formatRef(deposit.ref), settlementRef: null, terms, history };
   }

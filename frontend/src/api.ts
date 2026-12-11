@@ -1,5 +1,5 @@
-import type { ApiNetwork, AssetId, Confirmation, DepositView, FundingBody, Operation, Preparation, SubmissionBody, Transition, TransitionBody } from "../../off-chain/src/api/contracts.js";
-export type { ApiNetwork, AssetId, Confirmation, DepositView, FundingBody, Operation, Preparation, Transition };
+import type { ApiNetwork, AssetId, AuthorizationAccess, AuthorizationProgress, AuthorizationRequest, Confirmation, DepositView, FundingBody, HistoryEntry, Operation, Preparation, SubmissionBody, Transition, TransitionBody, WalletBalance } from "../../off-chain/src/api/contracts.js";
+export type { ApiNetwork, AssetId, AuthorizationAccess, AuthorizationProgress, Confirmation, DepositView, FundingBody, HistoryEntry, Operation, Preparation, Transition, WalletBalance };
 export type Readiness = { status: "ready"; network: ApiNetwork; asset: AssetId; slot: number; blockHeight: number };
 export type Role = "renter" | "provider";
 export type Identity = { name: string; address: string; keyHash: string };
@@ -34,6 +34,8 @@ export function createClient(base = import.meta.env.VITE_GAUCHOBOND_API_URL || "
     deposit: (id: string) => get<DepositView>(depositPath(id)),
     prepare: (id: string, action: Transition, body: TransitionBody) => post<Preparation>(`${depositPath(id)}/${action}/prepare`, body),
     preparation: (hash: string) => get<Preparation>(`${txPath(hash)}/preparation`),
+    authorization: (hash: string, access: AuthorizationRequest) => post<AuthorizationProgress>(`${txPath(hash)}/authorization`, access),
+    balance: (address: string) => get<WalletBalance>(`/v1/wallets/${encodeURIComponent(address)}/balance`),
     confirmation: (hash: string) => get<Confirmation>(txPath(hash)),
     submit: (body: SubmissionBody) => post<{ hash: string; status: "submitted" | "confirmed"; duplicate: boolean }>("/v1/transactions/submit", body),
   };
@@ -44,5 +46,5 @@ export interface DemoAdapter {
   participants(): Promise<Record<Role, Identity>>;
   fund(quantity: string): Promise<Preparation>;
   prepare(role: Role, id: string, action: Transition, currentRef: string): Promise<Preparation>;
-  sign(role: Role, bodyHash: string): Promise<string>;
+  sign(role: Role, bodyHash: string, authorization?: AuthorizationAccess): Promise<string>;
 }

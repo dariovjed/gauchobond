@@ -17,7 +17,8 @@ function setup() {
     ready: vi.fn().mockResolvedValue({ slot: 42, blockHeight: 9 }),
     lookup: vi.fn().mockResolvedValue({ id: origin }), fund: vi.fn().mockResolvedValue({ bodyHash: hash }),
     transition: vi.fn().mockResolvedValue({ bodyHash: hash }), submit: vi.fn().mockResolvedValue({ hash }),
-    status: vi.fn().mockResolvedValue({ hash, status: "unconfirmed" }), preparation: vi.fn().mockReturnValue({ bodyHash: hash }), close: vi.fn(),
+    status: vi.fn().mockResolvedValue({ hash, status: "unconfirmed" }), preparation: vi.fn().mockReturnValue({ bodyHash: hash }),
+    authorization: vi.fn().mockResolvedValue({ signedKeys: [], phase: "collecting" }), balance: vi.fn().mockResolvedValue({ quantity: "0" }), close: vi.fn(),
   };
   return { api: createApi(service), service };
 }

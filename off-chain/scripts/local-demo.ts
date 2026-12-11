@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import { deserializeAddress, guard, MeshWallet, mint, output, resolveNativeScriptHash, stringToHex, TxBuilder, YaciProvider } from "@meshsdk/core";
 import { YaciApiChain } from "../src/api/chain.js";
-import { hashPattern, refPattern, type Preparation, type Transition } from "../src/api/contracts.js";
+import { hashPattern, refPattern, type AuthorizationAccess, type Preparation, type Transition } from "../src/api/contracts.js";
 import { FundingReferences } from "../src/api/deposits.js";
 import { createApi } from "../src/api/http.js";
 import { EscrowService } from "../src/api/service.js";
@@ -107,7 +107,7 @@ async function run() {
 
     function remember(result: Preparation) {
       for (const [hash, item] of authorized) if (Date.parse(item.expiresAt) <= Date.now()) authorized.delete(hash);
-      authorized.set(result.bodyHash, result);
+      if (result.authorizationToken) authorized.set(result.bodyHash, result);
     }
 
     demo.get("/local-demo/participants", async () => ({ renter: wallets.renter.public, provider: wallets.provider.public }));
@@ -128,11 +128,13 @@ async function run() {
       if (status === 200) remember(result);
       return reply.code(status).send(result);
     });
-    demo.post<{ Body: { role: Role; bodyHash: string } }>("/local-demo/sign", { schema: { body: strict({ role: roleField, bodyHash: hashField }) } }, async (request, reply) => {
-      const { bodyHash, role } = request.body;
+    const signatureRequest = strict({ role: roleField, bodyHash: hashField, authorization: strict({ depositId: refField, token: hashField }) });
+    demo.post<{ Body: { role: Role; bodyHash: string; authorization?: AuthorizationAccess } }>("/local-demo/sign", { schema: { body: { ...signatureRequest, required: ["role", "bodyHash"] } } }, async (request, reply) => {
+      const { bodyHash, role, authorization } = request.body;
       const plan = authorized.get(bodyHash);
       const signer = wallets[role];
-      if (!plan || !plan.requiredSigners.some(({ keyHash }) => keyHash === signer.public.keyHash)) {
+      if (!plan || !authorization || authorization.depositId !== plan.depositId || authorization.token !== plan.authorizationToken ||
+          !plan.requiredSigners.some(({ keyHash }) => keyHash === signer.public.keyHash)) {
         return reply.code(404).send({ error: { code: "DEMO_SCOPE", message: "This signer is unavailable for that demo preparation." } });
       }
       const fetched = await call(`/v1/transactions/${bodyHash}/preparation`);
