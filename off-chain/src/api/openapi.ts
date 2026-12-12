@@ -17,6 +17,8 @@ const unsignedAmount = { type: "string", pattern: "^(0|[1-9][0-9]{0,19})$" };
 export const depositParams = object({ id: ref });
 export const transactionParams = object({ hash });
 export const walletParams = object({ address });
+const discoveryPage = { type: "string", pattern: "^[1-9][0-9]{0,2}$" };
+export const discoveryQuery = object({ page: discoveryPage }, []);
 export const fundingBody = object({ renter: address, provider: address, quantity: amount, reserveLovelace: amount }, ["renter", "provider", "quantity"]);
 export const transitionBody = object({ payer: address, currentRef: ref });
 const witness = { ...bytes, maxLength: 16_384 };
@@ -71,6 +73,7 @@ export const openapi = {
     "/health": { get: { operationId: "health", summary: "Check API process health", responses: responses(object({ status: choices("ok") })) } },
     "/ready": { get: { operationId: "readiness", summary: "Check the connected indexer and protocol parameters", responses: responses(object({ status: choices("ready"), network, asset, slot: height, blockHeight: height }), 200, [503]) } },
     "/v1/wallets/{address}/balance": { get: { operationId: "walletBalance", summary: "Read current UTxO holdings at a public test payment address", parameters: [{ name: "address", in: "path", required: true, schema: address }], responses: responses(object({ network, address, asset, quantity: unsignedAmount, lovelace: unsignedAmount, adaOnlyLovelace: unsignedAmount }), 200, [400, 503]) } },
+    "/v1/wallets/{address}/deposits": { get: { operationId: "participantDeposits", summary: "Verify one page of registered funding references for a public participant address", parameters: [{ name: "address", in: "path", required: true, schema: address }, { name: "page", in: "query", schema: discoveryPage, description: "Starts at 1. A page can contain zero matches and a continuation page." }], responses: responses(object({ network, address, asset, deposits: list(deposit), nextPage: nullable(height) }), 200, [400, 409, 503]) } },
     "/v1/deposits/prepare": { post: { operationId: "prepareFund", summary: "Prepare a renter-funded deposit", requestBody: requestBody(fundingBody), responses: responses(createdPreparation, 200, [400, 413, 415, 422, 429, 503]) } },
     "/v1/deposits/{id}": { get: { operationId: "getDeposit", summary: "Read the verified lineage of an agreed funding reference", parameters: [idParam], responses: responses(deposit, 200, [400, 404, 409, 503]) } },
     ...Object.fromEntries(Object.entries(transitions).map(([action, summary]) => [`/v1/deposits/{id}/${action}/prepare`, {

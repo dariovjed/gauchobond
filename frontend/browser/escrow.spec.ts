@@ -174,159 +174,292 @@ async function safeStorage(page: Page) {
   }
 }
 
+async function compareViews(renter: Page, provider: Page, id: string, state: string, ref: string | null) {
+  const expectedText = state[0].toUpperCase() + state.slice(1);
+  for (const page of [renter, provider]) await expect(page.locator(".detail .state")).toHaveText(expectedText, readyTimeout);
+  const snapshots = await Promise.all([renter, provider].map(async page => {
+    const read = await page.request.get(addressPath(id));
+    expect(read.ok()).toBe(true);
+    const deposit = await read.json() as DepositView;
+    expect(deposit).toMatchObject({ id, state, currentRef: ref });
+    await expect(page.locator(".history-list code")).toHaveText(deposit.history.map(step => step.transactionHash));
+    const details = page.locator(".detail .technical");
+    if (await details.getAttribute("open") === null) await details.locator("summary").click();
+    const field = (label: string) => details.getByText(label, { exact: true }).locator("xpath=following-sibling::dd[1]");
+    await expect(field("Original funding reference")).toHaveText(id);
+    await expect(field("Current escrow UTxO")).toHaveText(ref ?? "None");
+    if (deposit.settlementRef) await expect(field("Settlement output")).toHaveText(deposit.settlementRef);
+    await details.locator("summary").click();
+    return deposit;
+  }));
+  expect(snapshots[1]).toEqual(snapshots[0]);
+  return snapshots[0];
+}
+
+async function discover(page: Page, draft: Preparation) {
+  const short = `${draft.depositId.slice(0, 12)}…${draft.depositId.slice(-8)}`;
+  await expect(button(page, `View deposit ${short}`)).toBeVisible(readyTimeout);
+  expect(await page.evaluate(() => Object.keys(localStorage).length)).toBe(0);
+  await expect(page.getByText("DEMO-REFUND", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("DEMO-DISPUTE", { exact: true })).toHaveCount(0);
+  return button(page, `View deposit ${short}`);
+}
+
+type Holdings = { asset: bigint; ada: bigint };
+async function wallet(page: Page, role: "renter" | "provider", address: string, unit: string): Promise<Holdings> {
+  const read = await page.request.get(`${indexer}addresses/${address}/utxos?count=100`);
+  expect(read.ok()).toBe(true);
+  const outputs = await read.json() as { amount: { unit: string; quantity: string | number }[] }[];
+  const sum = (unit: string) => outputs.flatMap(({ amount }) => amount).filter(item => item.unit === unit)
+    .reduce((total, { quantity }) => total + BigInt(quantity), 0n);
+  const balances = { asset: sum(unit), ada: sum("lovelace") };
+  await button(page, `Demo ${role}`).click();
+  await expect(modal(page).locator(".wallet-balances > div").nth(0).locator("dd")).toHaveText(`${formatAmount(String(balances.asset), 6)} Test USD`);
+  await expect(modal(page).locator(".wallet-balances > div").nth(1).locator("dd")).toHaveText(`${formatAmount(String(balances.ada), 6)} ADA`);
+  await modalButton(page, "Close dialog").click();
+  return balances;
+}
+
+async function pairBalances(renterPage: Page, providerPage: Page, terms: Preparation["terms"], stage: string) {
+  const unit = terms.asset.policyId + terms.asset.assetName;
+  const [renter, provider] = await Promise.all([wallet(renterPage, "renter", terms.renter, unit), wallet(providerPage, "provider", terms.provider, unit)]);
+  console.info("DEV005.1 WALLET", JSON.stringify({ stage, renter, provider }, (_, value) => typeof value === "bigint" ? value.toString() : value));
+  return { renter, provider };
+}
+
+async function chainFee(page: Page, draft: Preparation, payer: "renter" | "provider") {
+  const response = await page.request.get(`${indexer}txs/${draft.bodyHash}`);
+  expect(response.ok()).toBe(true);
+  const observed = await response.json();
+  expect(observed.invalid).toBe(false);
+  expect(draft.payer).toBe(draft.terms[payer]);
+  const paying = observed.inputs.filter((input: { tx_hash: string; output_index: number }) => `${input.tx_hash}#${input.output_index}` !== draft.currentRef);
+  expect(paying.length).toBeGreaterThan(0);
+  expect(paying.every((input: { address: string }) => input.address === draft.payer)).toBe(true);
+  const fee = BigInt(observed.fees);
+  expect(fee).toBe(BigInt(draft.feeLovelace));
+  console.info("DEV005.1 FEE", JSON.stringify({ operation: draft.operation, hash: draft.bodyHash, payer, lovelace: String(fee), successful: true }));
+  return fee;
+}
+
+async function recoverIn(other: Page, first: Page, draft: Preparation) {
+  await modalButton(first, "Share preparation").click();
+  const link = await modal(first).getByLabel("Shared value").inputValue();
+  expect(new URL(link).searchParams.get("prepare")).toBe(draft.bodyHash);
+  const scoped = other.waitForResponse((response) => response.url().endsWith(`/${draft.bodyHash}/authorization`) && response.ok());
+  await other.goto(link);
+  const recovered = await (await scoped).json();
+  expect(recovered.preparation.unsignedCbor === draft.unsignedCbor).toBe(true);
+  expect(recovered.preparation.depositId).toBe(draft.depositId);
+  expect(recovered.preparation.authorizationToken).toBeUndefined();
+  expect(recovered.signedKeys).toHaveLength(1);
+  await expect(modal(other).getByText("1/2 signatures collected")).toBeVisible();
+  await expect(modal(other).getByText("Next approval: Rental provider.")).toBeVisible();
+  await modalButton(other, "Rental provider").click();
+  return link;
+}
+
 test("desktop funds a deposit, confirms return and settles the exact mutual refund", async ({ page, browser }, info) => {
   const failures = collectRuntime(page);
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-  await start(page);
-  console.info(`DEV003.1 browser ${browser.version()} (${process.arch}); viewport 1440 × 900`);
-  await expect(page.getByRole("heading", { name: "No deposits yet" })).toBeVisible();
-  await screenshot(page, info, "01-dashboard");
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: /GauchoBond/ })).toBeFocused();
-  expect(await page.evaluate(() => document.activeElement?.matches(":focus-visible"))).toBe(true);
-  await checkA11y(page);
-  await button(page, "Activity").click();
-  await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible();
-  await button(page, "Overview").click();
-  await button(page, "New deposit").click();
-  await modal(page).getByLabel("Rental reference", { exact: false }).fill("DEMO-REFUND");
-  await modal(page).getByLabel("Deposit amount", { exact: false }).fill("12.50");
-  await screenshot(page, info, "02-create-deposit");
-  await modal(page).getByLabel("Deposit amount", { exact: false }).fill("0");
-  await modalButton(page, "Review deposit").click();
-  await expect(modal(page).getByRole("alert")).toContainText("Enter an amount within");
-  await modal(page).getByLabel("Deposit amount", { exact: false }).fill("12.50");
-  await checkA11y(page);
-  const fund = await prepare(page, "Review deposit", "Fund deposit");
-  await submit(page, fund, [await sign(page, fund, "renter")]);
-  const funded = await openConfirmed(page, fund, "Funded");
-  expect(funded.terms?.quantity).toBe("12500000");
-  await expect(button(page, "Confirm return")).toHaveCount(0);
-  const wrongRole = await page.request.post(`${addressPath(fund.depositId)}/return/prepare`, { data: { payer: fund.terms.renter, currentRef: funded.currentRef } });
-  expect(wrongRole.status()).toBe(400);
-  await screenshot(page, info, "03-funded-deposit");
-  const escrow = await scriptAddress(page, fund);
-  await assertEscrowOutput(page, funded.currentRef!, "12500000", escrow, fund.terms.asset.policyId + fund.terms.asset.assetName);
-
-  await button(page, "Rental provider").click();
-  const returned = await prepare(page, "Confirm return");
-  await submit(page, returned, [await sign(page, returned, "provider")]);
-  const returnedState = await openConfirmed(page, returned, "Returned");
-  await screenshot(page, info, "04-vehicle-returned");
-  const stale = await page.request.post(`${addressPath(fund.depositId)}/refund/prepare`, { data: { payer: fund.terms.renter, currentRef: funded.currentRef } });
-  expect(stale.status()).toBe(409);
-  expect(await stale.json()).toMatchObject({ error: { code: "STALE_PLAN" } });
-
-  await button(page, "Renter").click();
-  const refund = await prepare(page, "Refund deposit");
-  expect(refund.currentRef).toBe(returnedState.currentRef);
-  await expect(modal(page).getByText("0/2 signatures collected")).toBeVisible();
-  const renterWitness = await sign(page, refund, "renter");
-  await expect(modal(page).getByText("Witness collected")).toHaveCount(1);
-  await rejectSingleWitness(page, refund, renterWitness);
-  await screenshot(page, info, "05-mutual-signature-pending");
-  await checkA11y(page);
-  await modalButton(page, "Share preparation").click();
-  const link = await modal(page).getByLabel("Shared value").inputValue();
-  expect((await page.evaluate(() => navigator.clipboard.readText())) === link).toBe(true);
-  expect(new URL(link).searchParams.get("prepare")).toBe(refund.bodyHash);
-  const providerContext = await browser.newContext({ baseURL: site, viewport: { width: 1440, height: 900 } });
-  const providerPage = await providerContext.newPage();
+  const context = await browser.newContext({ baseURL: site, viewport: { width: 1440, height: 900 } });
+  const providerPage = await context.newPage();
   const otherFailures = collectRuntime(providerPage);
-  let witnesses: string[];
   try {
-    const scoped = providerPage.waitForResponse((response) => response.url().endsWith(`/${refund.bodyHash}/authorization`) && response.ok());
-    await providerPage.goto(link);
-    const recovered = await (await scoped).json();
-    expect(recovered.preparation.unsignedCbor).toBe(refund.unsignedCbor);
-    expect(recovered.preparation.depositId).toBe(refund.depositId);
-    expect(recovered.preparation.authorizationToken).toBeUndefined();
-    expect(recovered.signedKeys).toHaveLength(1);
-    await expect(modal(providerPage).getByText("1/2 signatures collected")).toBeVisible();
-    await expect(modal(providerPage).getByText("Next approval: Rental provider.")).toBeVisible();
-    await modalButton(providerPage, "Rental provider").click();
-    witnesses = [renterWitness, await sign(providerPage, refund, "provider")];
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await Promise.all([start(page), start(providerPage)]);
+    await button(providerPage, "Rental provider").click();
+    await expect(providerPage.getByRole("heading", { name: "No deposits yet" })).toBeVisible();
+    console.info(`DEV003.1 browser ${browser.version()} (${process.arch}); viewport 1440 × 900`);
+    await expect(page.getByRole("heading", { name: "No deposits yet" })).toBeVisible();
+    await screenshot(page, info, "01-dashboard");
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: /GauchoBond/ })).toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.matches(":focus-visible"))).toBe(true);
+    await checkA11y(page);
+    await button(page, "Activity").click();
+    await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible();
+    await button(page, "Overview").click();
+    const { renter, provider } = await (await page.request.get("/local-demo/participants")).json();
+    const { asset } = await (await page.request.get("/api/ready")).json();
+    const before = await pairBalances(page, providerPage, { renter: renter.address, provider: provider.address, asset, quantity: "100000000", reserveLovelace: "4000000" }, "before-funding");
+    for (const tab of [page, providerPage]) await expect(tab.locator(".stats").getByText("0 Test USD", { exact: true })).toBeVisible();
+    await button(page, "New deposit").click();
+    await modal(page).getByLabel("Rental reference", { exact: false }).fill("DEMO-REFUND");
+    await modal(page).getByLabel("Deposit amount", { exact: false }).fill("100");
+    await screenshot(page, info, "02-create-deposit");
+    await modal(page).getByLabel("Deposit amount", { exact: false }).fill("0");
+    await modalButton(page, "Review deposit").click();
+    await expect(modal(page).getByRole("alert")).toContainText("Enter an amount within");
+    await modal(page).getByLabel("Deposit amount", { exact: false }).fill("100");
+    await checkA11y(page);
+    const fund = await prepare(page, "Review deposit", "Fund deposit");
+    await submit(page, fund, [await sign(page, fund, "renter")]);
+    const funded = await openConfirmed(page, fund, "Funded");
+    expect(funded.terms?.quantity).toBe("100000000");
+    await expect(button(page, "Confirm return")).toHaveCount(0);
+    const wrongRole = await page.request.post(`${addressPath(fund.depositId)}/return/prepare`, { data: { payer: fund.terms.renter, currentRef: funded.currentRef } });
+    expect(wrongRole.status()).toBe(400);
+    await screenshot(page, info, "03-funded-deposit");
+    const escrow = await scriptAddress(page, fund);
+    await assertEscrowOutput(page, funded.currentRef!, "100000000", escrow, fund.terms.asset.policyId + fund.terms.asset.assetName);
+
+    const providerRow = await discover(providerPage, fund);
+    await expect(providerPage.locator(".stats").getByText("100 Test USD", { exact: true })).toBeVisible();
+    await button(page, "Overview").click();
+    await expect(page.locator(".stats").getByText("100 Test USD", { exact: true })).toBeVisible();
+    await screenshot(providerPage, info, "dev0051-provider-discovery");
+    await providerRow.click();
+    await button(page, "View DEMO-REFUND").click();
+    await compareViews(page, providerPage, fund.depositId, "funded", fund.depositId);
+    await expect(page.getByText(/Awaiting rental provider confirmation/)).toBeVisible();
+    await expect(button(providerPage, "Confirm return")).toBeEnabled();
+    const fundingFee = await chainFee(page, fund, "renter");
+    const afterFunding = await pairBalances(page, providerPage, fund.terms, "after-funding");
+    expect(afterFunding.renter).toEqual({ asset: before.renter.asset - 100_000_000n, ada: before.renter.ada - 4_000_000n - fundingFee });
+    expect(afterFunding.provider).toEqual(before.provider);
+
+    const returned = await prepare(providerPage, "Confirm return");
+    await submit(providerPage, returned, [await sign(providerPage, returned, "provider")]);
+    await openConfirmed(providerPage, returned, "Returned");
+    const returnedState = await compareViews(page, providerPage, fund.depositId, "returned", returned.expectedOutputRef);
+    const returnFee = await chainFee(providerPage, returned, "provider");
+    const afterReturn = await pairBalances(page, providerPage, fund.terms, "after-return");
+    expect(afterReturn.renter).toEqual(afterFunding.renter);
+    expect(afterReturn.provider).toEqual({ asset: afterFunding.provider.asset, ada: afterFunding.provider.ada - returnFee });
+    await expect(button(page, "Refund deposit")).toBeEnabled();
+    await expect(button(providerPage, "Refund deposit")).toBeEnabled();
+    await screenshot(page, info, "04-vehicle-returned");
+    const stale = await page.request.post(`${addressPath(fund.depositId)}/refund/prepare`, { data: { payer: fund.terms.renter, currentRef: funded.currentRef } });
+    expect(stale.status()).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: { code: "STALE_PLAN" } });
+
+    const refund = await prepare(page, "Refund deposit");
+    expect(refund.currentRef).toBe(returnedState.currentRef);
+    await expect(modal(page).getByText("0/2 signatures collected")).toBeVisible();
+    const renterWitness = await sign(page, refund, "renter");
+    await expect(modal(page).getByText("Witness collected")).toHaveCount(1);
+    await rejectSingleWitness(page, refund, renterWitness);
+    await screenshot(page, info, "05-mutual-signature-pending");
+    await checkA11y(page);
+    const link = await recoverIn(providerPage, page, refund);
+    expect((await page.evaluate(() => navigator.clipboard.readText())) === link).toBe(true);
+    const witnesses = [renterWitness, await sign(providerPage, refund, "provider")];
     await expect(modal(providerPage).getByText("2/2 signatures collected")).toBeVisible();
+    await expect(modal(page).getByText("2/2 signatures collected")).toBeVisible(readyTimeout);
     await screenshot(providerPage, info, "10-authorization-complete");
     await submit(providerPage, refund, witnesses);
     await openConfirmed(providerPage, refund, "Settled");
+    await expect(modal(page).getByText("Confirmed on chain", { exact: true })).toBeVisible(readyTimeout);
+    await page.clock.install();
+    await page.clock.fastForward(310_000);
+    await expect(modal(page).getByRole("timer")).toHaveCount(0);
+    await expect(modal(page).getByText(/This preparation expired/)).toHaveCount(0);
+    const duplicate = await page.request.post("/api/v1/transactions/submit", { data: { bodyHash: refund.bodyHash, witnessSets: witnesses } });
+    expect(duplicate.status()).toBe(202);
+    expect(await duplicate.json()).toMatchObject({ hash: refund.bodyHash, duplicate: true });
+    const settled = await openConfirmed(page, refund, "Settled");
+    await assertPayout(page, refund, settled, "100000000", escrow);
+    await compareViews(page, providerPage, fund.depositId, "settled", null);
+    const refundFee = await chainFee(page, refund, "renter");
+    const afterRefund = await pairBalances(page, providerPage, fund.terms, "after-refund");
+    expect(afterRefund.renter).toEqual({ asset: before.renter.asset, ada: afterReturn.renter.ada + 4_000_000n - refundFee });
+    expect(afterRefund.provider).toEqual(afterReturn.provider);
+    await button(providerPage, "Overview").click();
+    await expect(providerPage.locator(".stats").getByText("0 Test USD", { exact: true })).toBeVisible();
+    await button(page, "Overview").click();
+    await expect(page.locator(".stats").getByText("0 Test USD", { exact: true })).toBeVisible();
+    await button(page, "View DEMO-REFUND").click();
+    await expect(page.getByText("Refunded amount", { exact: true })).toBeVisible();
+    await expect(page.getByText("Returned ADA reserve · 4 ADA", { exact: true })).toBeVisible();
+    await expect(page.getByText("Protected amount", { exact: true })).toHaveCount(0);
+    await expect(page.locator(".history-list time")).toHaveCount(3);
+    await expect(button(page, "Refund deposit")).toHaveCount(0);
+    const replay = await page.request.post(`${addressPath(fund.depositId)}/refund/prepare`, { data: { payer: fund.terms.renter, currentRef: refund.currentRef } });
+    expect(replay.status()).toBe(409);
+    await screenshot(page, info, "06-refund-confirmed");
+    await page.getByText("Transaction details", { exact: true }).click();
+    await button(page, "Copy original funding reference").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fund.depositId);
+    await page.reload();
+    await page.getByRole("button", { name: "View DEMO-REFUND" }).click();
+    await expect(page.locator(".detail .state")).toHaveText("Settled");
+    await expect(page.getByText("Refund settled", { exact: true })).toBeVisible();
+    await safeStorage(page);
+    await button(providerPage, "Overview").click();
+    await button(providerPage, "Track a deposit").click();
+    await modal(providerPage).getByLabel("Funding reference").fill(fund.depositId);
+    await modalButton(providerPage, "Find deposit").click();
+    await expect(providerPage.locator(".detail .state")).toHaveText("Settled");
     await safeStorage(providerPage);
     expect(otherFailures).toEqual([]);
-  } finally { await providerContext.close(); }
-  await expect(modal(page).getByText("Confirmed on chain", { exact: true })).toBeVisible(readyTimeout);
-  await page.clock.install();
-  await page.clock.fastForward(310_000);
-  await expect(modal(page).getByRole("timer")).toHaveCount(0);
-  await expect(modal(page).getByText(/This preparation expired/)).toHaveCount(0);
-  const duplicate = await page.request.post("/api/v1/transactions/submit", { data: { bodyHash: refund.bodyHash, witnessSets: witnesses } });
-  expect(duplicate.status()).toBe(202);
-  expect(await duplicate.json()).toMatchObject({ hash: refund.bodyHash, duplicate: true });
-  const settled = await openConfirmed(page, refund, "Settled");
-  await assertPayout(page, refund, settled, "12500000", escrow);
-  await expect(page.getByText("Refunded amount", { exact: true })).toBeVisible();
-  await expect(page.getByText("Returned ADA reserve · 4 ADA", { exact: true })).toBeVisible();
-  await expect(page.getByText("Protected amount", { exact: true })).toHaveCount(0);
-  await expect(page.locator(".history-list time")).toHaveCount(3);
-  await expect(button(page, "Refund deposit")).toHaveCount(0);
-  const replay = await page.request.post(`${addressPath(fund.depositId)}/refund/prepare`, { data: { payer: fund.terms.renter, currentRef: refund.currentRef } });
-  expect(replay.status()).toBe(409);
-  await screenshot(page, info, "06-refund-confirmed");
-  await page.getByText("Transaction details", { exact: true }).click();
-  await button(page, "Copy original funding reference").click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fund.depositId);
-  await page.reload();
-  await page.getByRole("button", { name: "View DEMO-REFUND" }).click();
-  await expect(page.locator(".detail .state")).toHaveText("Settled");
-  await expect(page.getByText("Refund settled", { exact: true })).toBeVisible();
-  await safeStorage(page);
-  expect(failures).toEqual([]);
+    expect(failures).toEqual([]);
+  } finally { await context.close(); }
 });
 
-test("mobile protects a disputed deposit until both roles authorize the exact resolution", async ({ page }, info) => {
+test("mobile protects a disputed deposit until both independent sessions authorize the exact resolution", async ({ page, browser }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const failures = collectRuntime(page);
-  await start(page);
-  for (const control of [button(page, "Renter"), button(page, "Rental provider"), button(page, "Overview")]) {
-    expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(44);
-  }
-  await button(page, "New deposit").click();
-  const fund = await prepareFunding(page, "DEMO-DISPUTE", "7.5");
-  await submit(page, fund, [await sign(page, fund, "renter")]);
-  await openConfirmed(page, fund, "Funded");
-  const escrow = await scriptAddress(page, fund);
-  await button(page, "Rental provider").click();
-  const dispute = await prepare(page, "Open dispute");
-  await submit(page, dispute, [await sign(page, dispute, "provider")]);
-  const locked = await openConfirmed(page, dispute, "Disputed");
-  await expect(page.getByText(/Resolution requires mutual agreement. Funds may remain locked/)).toBeVisible();
-  await assertEscrowOutput(page, locked.currentRef!, "7500000", escrow, fund.terms.asset.policyId + fund.terms.asset.assetName);
-  await layout(page);
-  await screenshot(page, info, "07-disputed-deposit");
-  await button(page, "Overview").click();
-  await expect(button(page, "View deposits")).toBeEnabled();
-  await expect(page.locator(".stats").getByText("7.5 Test USD", { exact: true })).toBeVisible();
-  await screenshot(page, info, "09-mobile-dashboard");
-  await checkA11y(page);
-  await page.getByRole("button", { name: "View DEMO-DISPUTE" }).click();
-  await button(page, "Renter").click();
-  const resolution = await prepare(page, "Resolve dispute");
-  const renterWitness = await sign(page, resolution, "renter");
-  await rejectSingleWitness(page, resolution, renterWitness);
-  expect((await (await page.request.get(addressPath(fund.depositId))).json()).state).toBe("disputed");
-  await modalButton(page, "Rental provider").click();
-  await submit(page, resolution, [renterWitness, await sign(page, resolution, "provider")]);
-  const settled = await openConfirmed(page, resolution, "Settled");
-  await assertPayout(page, resolution, settled, "7500000", escrow);
-  await expect(page.locator(".history-list").getByText("Dispute resolved", { exact: true })).toBeVisible();
-  await layout(page);
-  await screenshot(page, info, "08-dispute-resolved");
-  await page.setViewportSize({ width: 360, height: 844 });
-  await page.getByText("Transaction details", { exact: true }).click();
-  await expect(button(page, "Copy original funding reference")).toBeVisible();
-  await expect(button(page, "Copy settlement output reference")).toBeVisible();
-  await layout(page);
-  await safeStorage(page);
-  expect(failures).toEqual([]);
+  const context = await browser.newContext({ baseURL: site, viewport: { width: 390, height: 844 } });
+  const provider = await context.newPage();
+  const providerFailures = collectRuntime(provider);
+  try {
+    await Promise.all([start(page), start(provider)]);
+    await button(provider, "Rental provider").click();
+    for (const control of [button(page, "Renter"), button(page, "Rental provider"), button(page, "Overview")]) {
+      expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    }
+    await button(page, "New deposit").click();
+    const fund = await prepareFunding(page, "DEMO-DISPUTE", "7.5");
+    await submit(page, fund, [await sign(page, fund, "renter")]);
+    await openConfirmed(page, fund, "Funded");
+    const escrow = await scriptAddress(page, fund);
+    await (await discover(provider, fund)).click();
+    await compareViews(page, provider, fund.depositId, "funded", fund.depositId);
+    const dispute = await prepare(provider, "Open dispute");
+    await submit(provider, dispute, [await sign(provider, dispute, "provider")]);
+    await openConfirmed(provider, dispute, "Disputed");
+    const locked = await compareViews(page, provider, fund.depositId, "disputed", dispute.expectedOutputRef);
+    for (const tab of [page, provider]) {
+      await expect(tab.getByText(/Resolution requires mutual agreement. Funds may remain locked/)).toBeVisible();
+      await expect(tab.getByRole("region", { name: "Deposit lifecycle" }).getByText("Dispute opened", { exact: true })).toBeVisible();
+    }
+    await assertEscrowOutput(page, locked.currentRef!, "7500000", escrow, fund.terms.asset.policyId + fund.terms.asset.assetName);
+    await layout(page);
+    await screenshot(provider, info, "dev0051-provider-disputed");
+    await screenshot(page, info, "07-disputed-deposit");
+    await button(provider, "Overview").click();
+    await expect(button(provider, "View deposits")).toBeEnabled();
+    await expect(provider.locator(".stats").getByText("7.5 Test USD", { exact: true })).toBeVisible();
+    await screenshot(provider, info, "09-mobile-dashboard");
+    await checkA11y(provider);
+    const resolution = await prepare(page, "Resolve dispute");
+    const renterWitness = await sign(page, resolution, "renter");
+    await rejectSingleWitness(page, resolution, renterWitness);
+    expect((await (await page.request.get(addressPath(fund.depositId))).json()).state).toBe("disputed");
+    await recoverIn(provider, page, resolution);
+    const providerWitness = await sign(provider, resolution, "provider");
+    await expect(modal(page).getByText("2/2 signatures collected")).toBeVisible(readyTimeout);
+    await expect(modal(provider).getByText("2/2 signatures collected")).toBeVisible();
+    await submit(provider, resolution, [renterWitness, providerWitness]);
+    await openConfirmed(provider, resolution, "Settled");
+    await expect(modal(page).getByText("Confirmed on chain", { exact: true })).toBeVisible(readyTimeout);
+    const settled = await openConfirmed(page, resolution, "Settled");
+    await compareViews(page, provider, fund.depositId, "settled", null);
+    await assertPayout(page, resolution, settled, "7500000", escrow);
+    await expect(page.locator(".history-list").getByText("Dispute resolved", { exact: true })).toBeVisible();
+    await layout(page);
+    await screenshot(page, info, "08-dispute-resolved");
+    await screenshot(provider, info, "dev0051-provider-resolved");
+    await page.setViewportSize({ width: 360, height: 844 });
+    await page.getByText("Transaction details", { exact: true }).click();
+    await expect(button(page, "Copy original funding reference")).toBeVisible();
+    await expect(button(page, "Copy settlement output reference")).toBeVisible();
+    await layout(page);
+    await safeStorage(page);
+    await safeStorage(provider);
+    expect(failures).toEqual([]);
+    expect(providerFailures).toEqual([]);
+  } finally { await context.close(); }
 });
 
 test("shared preparation survives reload and expires in browser time", async ({ page }) => {

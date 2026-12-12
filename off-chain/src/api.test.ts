@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { YaciApiChain } from "./api/chain.js";
 import { readApiConfig } from "./api/config.js";
 import { chainUnavailable, parseRef } from "./api/contracts.js";
@@ -18,12 +21,32 @@ function setup() {
     lookup: vi.fn().mockResolvedValue({ id: origin }), fund: vi.fn().mockResolvedValue({ bodyHash: hash }),
     transition: vi.fn().mockResolvedValue({ bodyHash: hash }), submit: vi.fn().mockResolvedValue({ hash }),
     status: vi.fn().mockResolvedValue({ hash, status: "unconfirmed" }), preparation: vi.fn().mockReturnValue({ bodyHash: hash }),
-    authorization: vi.fn().mockResolvedValue({ signedKeys: [], phase: "collecting" }), balance: vi.fn().mockResolvedValue({ quantity: "0" }), close: vi.fn(),
+    authorization: vi.fn().mockResolvedValue({ signedKeys: [], phase: "collecting" }), balance: vi.fn().mockResolvedValue({ quantity: "0" }),
+    discover: vi.fn().mockResolvedValue({ deposits: [], nextPage: null }), close: vi.fn(),
   };
   return { api: createApi(service), service };
 }
 
 describe("API configuration and references", () => {
+  it("pages registered origins without crossing network or asset namespaces in the same database", () => {
+    const temp = mkdtempSync(join(tmpdir(), "gauchobond-discovery-"));
+    const path = join(temp, "origins.sqlite");
+    const local = new FundingReferences(path, "42:genesis:asset-a");
+    const preprod = new FundingReferences(path, "1:genesis:asset-a");
+    const otherAsset = new FundingReferences(path, "42:genesis:asset-b");
+    try {
+      const ids = ["1", "2", "3", "4", "5", "6"].map(value => `${value.repeat(64)}#0`);
+      ids.forEach(id => local.register(id, 500));
+      expect(local.recent(1)).toEqual({ ids: ids.slice(2).reverse(), nextPage: 2 });
+      expect(local.recent(2)).toEqual({ ids: ids.slice(0, 2).reverse(), nextPage: null });
+      expect(local.recent(3)).toEqual({ ids: [], nextPage: null });
+      expect(preprod.recent(1)).toEqual({ ids: [], nextPage: null });
+      expect(otherAsset.recent(1)).toEqual({ ids: [], nextPage: null });
+      expect(() => local.recent(251)).toThrow("from 1 to 250");
+    } finally {
+      local.close(); preprod.close(); otherAsset.close(); rmSync(temp, { recursive: true, force: true });
+    }
+  });
   it("keeps decimal amounts and hash-index references as distinct wire types", () => {
     expect(parseRef(`${hash}#4294967295`)).toEqual({ txHash: hash, outputIndex: 4294967295 });
     for (const ref of [`${hash}#4294967296`, `${hash}#01`, `${hash}#-1`, `${hash}/0`, "x#0"]) {

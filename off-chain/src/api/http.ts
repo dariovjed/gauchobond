@@ -1,9 +1,9 @@
 import Fastify, { LogController } from "fastify";
 import { ApiError, type AuthorizationRequest, type FundingBody, type SubmissionBody, type Transition, type TransitionBody } from "./contracts.js";
-import { authorizationBody, depositParams, fundingBody, openapi, submissionBody, transactionParams, transitionBody, transitions, walletParams } from "./openapi.js";
+import { authorizationBody, depositParams, discoveryQuery, fundingBody, openapi, submissionBody, transactionParams, transitionBody, transitions, walletParams } from "./openapi.js";
 import type { EscrowService } from "./service.js";
 
-type Service = Pick<EscrowService, "ready" | "lookup" | "fund" | "transition" | "submit" | "status" | "preparation" | "authorization" | "balance" | "network" | "asset" | "close">;
+type Service = Pick<EscrowService, "ready" | "lookup" | "fund" | "transition" | "submit" | "status" | "preparation" | "authorization" | "balance" | "discover" | "network" | "asset" | "close">;
 
 export function createApi(service: Service, logging = false) {
   const api = Fastify({
@@ -46,6 +46,8 @@ export function createApi(service: Service, logging = false) {
   api.get("/ready", async () => ({ status: "ready", network: service.network, asset: service.asset, ...await service.ready() }));
   api.get("/openapi.json", async () => openapi);
   api.get<{ Params: { address: string } }>("/v1/wallets/:address/balance", { schema: { params: walletParams } }, (request) => service.balance(request.params.address));
+  api.get<{ Params: { address: string }; Querystring: { page?: string } }>("/v1/wallets/:address/deposits", { schema: { params: walletParams, querystring: discoveryQuery } },
+    (request) => service.discover(request.params.address, Number(request.query.page ?? "1")));
   api.post<{ Body: FundingBody }>("/v1/deposits/prepare", { schema: { body: fundingBody } }, (request) => service.fund(request.body));
   api.get<{ Params: { id: string } }>("/v1/deposits/:id", { schema: { params: depositParams } }, (request) => service.lookup(request.params.id));
   for (const operation of Object.keys(transitions) as Transition[]) {

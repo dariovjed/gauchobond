@@ -30,6 +30,13 @@ export type DepositView = {
   terms: DepositTermsDto | null;
   history: HistoryEntry[];
 };
+export type ParticipantDeposits = {
+  address: string;
+  network: ApiNetwork;
+  asset: AssetId;
+  deposits: DepositView[];
+  nextPage: number | null;
+};
 export type Preparation = {
   operation: Operation;
   network: ApiNetwork;

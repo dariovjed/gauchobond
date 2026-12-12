@@ -1,5 +1,5 @@
-import type { ApiNetwork, AssetId, AuthorizationAccess, AuthorizationProgress, AuthorizationRequest, Confirmation, DepositView, FundingBody, HistoryEntry, Operation, Preparation, SubmissionBody, Transition, TransitionBody, WalletBalance } from "../../off-chain/src/api/contracts.js";
-export type { ApiNetwork, AssetId, AuthorizationAccess, AuthorizationProgress, Confirmation, DepositView, FundingBody, HistoryEntry, Operation, Preparation, Transition, WalletBalance };
+import type { ApiNetwork, AssetId, AuthorizationAccess, AuthorizationProgress, AuthorizationRequest, Confirmation, DepositView, FundingBody, HistoryEntry, Operation, ParticipantDeposits, Preparation, SubmissionBody, Transition, TransitionBody, WalletBalance } from "../../off-chain/src/api/contracts.js";
+export type { ApiNetwork, AssetId, AuthorizationAccess, AuthorizationProgress, Confirmation, DepositView, FundingBody, HistoryEntry, Operation, ParticipantDeposits, Preparation, Transition, WalletBalance };
 export type Readiness = { status: "ready"; network: ApiNetwork; asset: AssetId; slot: number; blockHeight: number };
 export type Role = "renter" | "provider";
 export type Identity = { name: string; address: string; keyHash: string };
@@ -36,6 +36,7 @@ export function createClient(base = import.meta.env.VITE_GAUCHOBOND_API_URL || "
     preparation: (hash: string) => get<Preparation>(`${txPath(hash)}/preparation`),
     authorization: (hash: string, access: AuthorizationRequest) => post<AuthorizationProgress>(`${txPath(hash)}/authorization`, access),
     balance: (address: string) => get<WalletBalance>(`/v1/wallets/${encodeURIComponent(address)}/balance`),
+    participantDeposits: (address: string, page = 1) => get<ParticipantDeposits>(`/v1/wallets/${encodeURIComponent(address)}/deposits?page=${page}`),
     confirmation: (hash: string) => get<Confirmation>(txPath(hash)),
     submit: (body: SubmissionBody) => post<{ hash: string; status: "submitted" | "confirmed"; duplicate: boolean }>("/v1/transactions/submit", body),
   };

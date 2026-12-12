@@ -4,10 +4,11 @@ import { RequestError, type Client, type Confirmation, type DemoAdapter, type De
 import { activities, assetDisplay, confirmationText, eligibleActions, formatAmount, hashPattern, networkLabels, operations, parseAmount, refPattern, roles, secondsRemaining, short, states, validateWitness, type Witness } from "./model";
 import { connectWallet, discoverWallets, paymentKeyHash, type Signer } from "./wallet";
 import { DepositTimeline, HistoryDetails, nextDepositAction, ReferenceValue } from "./DepositPresentation";
+import { useParticipantDeposits } from "./useParticipantDeposits";
 
 type Screen = "overview" | "deposits" | "activity";
 type SavedDeposit = { id: string; label: string };
-type Result = { view?: DepositView; issue?: string };
+type Result = { view?: DepositView; issue?: string; checkedAt: number };
 const explain = "Resolution requires mutual agreement. Funds may remain locked if the parties cannot agree.";
 const readError = (error: unknown) => error instanceof Error ? error.message : "Something went wrong. Please try again.";
 
@@ -85,6 +86,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   const networkOkay = Boolean(ready && matchingNetwork && (!demo || network === "local")) && !serviceIssue;
   const storageKey = ready ? `gauchobond:${ready.network}:${ready.asset.policyId}${ready.asset.assetName}` : "";
   const walletAddress = identity?.address;
+  const directory = useParticipantDeposits(client, matchingNetwork ? ready : undefined, walletAddress);
 
   const loadReadiness = useCallback(async () => {
     try { setReady(await client.ready()); setServiceIssue(""); }
@@ -101,7 +103,10 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
     void localDemo.participants().then((data) => { if (active) setIdentities(data); }).catch((error) => { if (active) setIssue(readError(error)); });
     return () => { active = false; };
   }, [localDemo]);
-  useEffect(() => { setSaved(storageKey ? savedDeposits(storageKey) : []); setResults({}); setSelection(undefined); }, [storageKey]);
+  useEffect(() => {
+    refreshVersion.current += 1;
+    setSaved(storageKey ? savedDeposits(storageKey) : []); setResults({}); setSelection(undefined); setLoading(false);
+  }, [storageKey]);
   useEffect(() => {
     if (dialog !== "wallet" || !walletAddress) return;
     let active = true;
@@ -116,15 +121,17 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
 
   const refresh = useCallback(async (items: SavedDeposit[]) => {
     const version = ++refreshVersion.current;
-    setLoading(true);
-    const entries = await Promise.all(items.map(async ({ id }) => {
-      try { return [id, { view: await client.deposit(id) }] as const; }
-      catch (error) { return [id, { issue: readError(error) }] as const; }
-    }));
-    if (version === refreshVersion.current) {
-      setResults(Object.fromEntries(entries));
-      setLoading(false);
+    setLoading(Boolean(items.length));
+    const checkedAt = performance.now();
+    for (let offset = 0; offset < items.length; offset += 4) {
+      const entries = await Promise.all(items.slice(offset, offset + 4).map(async ({ id }) => {
+        try { return [id, { view: await client.deposit(id), checkedAt }] as const; }
+        catch (error) { return [id, { issue: readError(error), checkedAt }] as const; }
+      }));
+      if (version !== refreshVersion.current) return;
+      setResults(previous => ({ ...previous, ...Object.fromEntries(entries) }));
     }
+    setLoading(false);
   }, [client]);
   useEffect(() => { if (storageKey) void refresh(saved); }, [refresh, saved, storageKey]);
 
@@ -308,7 +315,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
       prepared = localDemo ? await localDemo.fund(quantity) : await client.fund({ renter, provider, quantity, reserveLovelace });
     } else {
       const current = await client.deposit(draft.depositId);
-      setResults((previous) => ({ ...previous, [current.id]: { view: current } }));
+      setResults((previous) => ({ ...previous, [current.id]: { view: current, checkedAt: performance.now() } }));
       if (!current.currentRef || !eligibleActions(current, identity).includes(draft.operation)) throw new Error("This action is no longer available. Close the review to see the current deposit state.");
       prepared = localDemo ? await localDemo.prepare(role, current.id, draft.operation, current.currentRef)
         : await client.prepare(current.id, draft.operation, { payer: identity.address, currentRef: current.currentRef });
@@ -320,7 +327,8 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
 
   const openConfirmed = () => {
     if (!draft) return;
-    addDeposit(draft.depositId, draftLabel); select(draft.depositId); void refresh(saved.some(({ id }) => id === draft.depositId) ? saved : [...saved, { id: draft.depositId, label: draftLabel }]);
+    addDeposit(draft.depositId, draftLabel); select(draft.depositId); void refresh([{ id: draft.depositId, label: draftLabel }]);
+    void directory.load();
     setDialog(undefined); setNotice("Transaction confirmed on chain.");
   };
 
@@ -333,14 +341,22 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   const copiedValue = shared && <label className="copy-value">Shared value<input readOnly value={shared} onFocus={(event) => event.target.select()} /></label>;
   const referenceValue = (label: string, value: string) => <ReferenceValue label={label} value={value} copy={(text) => void copy(text)} />;
 
-  const values = saved.flatMap(({ id, label }) => results[id]?.view ? [{ view: results[id].view!, label }] : []);
-  const active = values.filter(({ view }) => view.currentRef && view.terms);
+  const tracked = new Map(saved.map(item => [item.id, item]));
+  const views = { ...results };
+  for (const [id, entry] of directory.entries) {
+    if (!tracked.has(id)) tracked.set(id, { id, label: "" });
+    if ((views[id]?.checkedAt ?? -1) < entry.checkedAt) views[id] = entry;
+  }
+  const listed = [...tracked.values()];
+  const values = listed.flatMap(({ id, label }) => views[id]?.view ? [{ view: views[id].view!, label }] : []);
+  const active = values.filter(({ view }) => view.currentRef && view.terms && (!walletAddress || [view.terms.renter, view.terms.provider].includes(walletAddress)));
   const total = active.reduce((sum, { view }) => sum + BigInt(view.terms!.quantity), 0n);
   const actionCount = active.filter(({ view }) => eligibleActions(view, identity).length > 0).length;
-  const summaryReady = networkOkay && !loading && saved.every(({ id }) => results[id]?.view);
+  const discoveringIdentity = Boolean(localDemo && !walletAddress);
+  const summaryReady = networkOkay && !discoveringIdentity && (walletAddress ? directory.ready : !loading && saved.every(({ id }) => views[id]?.view));
   const recent = values.flatMap(({ view, label }) => view.history.slice().reverse().map((step) => ({ ...step, id: view.id, label })))
     .sort((first, second) => (second.confirmedAt ?? "").localeCompare(first.confirmedAt ?? ""));
-  const detail = selection ? results[selection]?.view : undefined;
+  const detail = selection ? views[selection]?.view : undefined;
   const selectedLabel = saved.find(({ id }) => id === selection)?.label;
   const remaining = draft && !unavailable ? secondsRemaining(draft, now, ready) : 0;
   const expiredOnChain = Boolean(draft && ready && ready.slot >= draft.validity.invalidHereafter);
@@ -360,7 +376,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         if (draft.operation === "fund") { setRecovery(walletAddress === draft.terms.renter ? "available" : "unavailable"); return; }
         const current = await client.deposit(draft.depositId);
         if (active) {
-          setResults((previous) => ({ ...previous, [current.id]: { view: current } }));
+          setResults((previous) => ({ ...previous, [current.id]: { view: current, checkedAt: performance.now() } }));
           setRecovery(walletAddress && eligibleActions(current, { address: walletAddress }).includes(draft.operation) ? "available" : "unavailable");
         }
       } catch { if (active) setRecovery("retry"); }
@@ -388,16 +404,18 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   </ul> : <div className="activity-empty"><Clock3 size={20} /><p>Confirmed transactions will appear here.</p></div>;
 
   const depositList = <section className="panel deposit-panel" aria-labelledby="deposits-title">
-    <div className="panel-heading"><div><h2 id="deposits-title">Your deposits</h2><p>Track the status of your rental guarantees.</p></div><button className="button secondary compact" onClick={() => open("track")}><Link2 size={16} /> Track deposit</button></div>
-    {loading && <p className="list-status" role="status">Loading deposits…</p>}
-    {saved.length ? <div className="table-scroll"><table><thead><tr><th>Rental reference</th><th>Deposit amount</th><th>Status</th><th><span className="sr-only">View</span></th></tr></thead>
-      <tbody>{saved.map(({ id, label }) => { const result = results[id]; return <tr key={id}>
+    <div className="panel-heading"><div><h2 id="deposits-title">Your deposits</h2><p>{walletAddress ? "Registered deposits for this address and references tracked here." : "Deposits tracked in this browser."}</p></div><button className="button secondary compact" onClick={() => open("track")}><Link2 size={16} /> Track deposit</button></div>
+    {directory.issue && <p className="list-status" role="status">{directory.issue} <button className="text-button" onClick={() => void directory.load()}>Retry deposit search</button></p>}
+    {(loading || (!directory.ready && directory.loading) || discoveringIdentity) && <p className="list-status" role="status">Loading deposits…</p>}
+    {listed.length ? <div className="table-scroll"><table><thead><tr><th>Rental reference</th><th>Deposit amount</th><th>Status</th><th><span className="sr-only">View</span></th></tr></thead>
+      <tbody>{listed.map(({ id, label }) => { const result = views[id]; return <tr key={id}>
         <td><strong>{label || "Security deposit"}</strong><small>{short(id)}</small></td>
         <td>{result?.view?.terms ? <><strong>{formatAmount(result.view.terms.quantity, display.decimals)} {display.symbol}</strong><small>{result.view.state === "settled" ? "Refunded" : "Protected"}</small></> : "—"}</td>
         <td>{result?.view ? <Status state={result.view.state} /> : <small>{result?.issue ? "Unavailable" : "Loading…"}</small>}</td>
         <td><button className="icon-button" aria-label={`View ${label || ("deposit " + short(id))}`} onClick={() => select(id)}><ChevronRight size={17} /></button></td>
       </tr>; })}</tbody></table></div>
-      : !loading && <Empty title="No deposits yet"><p>{providerDemo ? "Track a deposit using the funding reference shared by the renter." : "Create a deposit or track one using its funding reference."}</p>{!providerDemo && <button className="button primary compact" onClick={create} disabled={!networkOkay}><Plus size={17} /> Create deposit</button>}</Empty>}
+      : !loading && directory.ready && !discoveringIdentity && <Empty title={directory.nextPage ? "No matches on this page" : "No deposits yet"}><p>{providerDemo ? "Confirmed registered deposits for this address appear here. Use Track deposit if you already have a funding reference." : "Create a deposit or track one using its funding reference."}</p>{!providerDemo && <button className="button primary compact" onClick={create} disabled={!networkOkay}><Plus size={17} /> Create deposit</button>}</Empty>}
+    {directory.nextPage && <p className="list-status"><button className="button secondary compact" disabled={directory.loading} onClick={() => void directory.load(directory.nextPage!)}>Load older registered deposits</button></p>}
   </section>;
 
   const errors = issue && <p className="message error" role="alert">{issue}</p>;
@@ -426,7 +444,8 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         {!dialog && <>{errors}{feedback}{copiedValue}</>}
         {selection ? <>
           <button className="text-button back" onClick={() => navigate("deposits")}><ArrowLeft size={16} /> All deposits</button>
-          <section className="panel detail"><div className="panel-heading"><div><h1>{selectedLabel || "Security deposit"}</h1><p>Deposit details</p></div><button className="button secondary compact" onClick={() => void refresh(saved)} disabled={loading}><RefreshCw size={16} /> Refresh</button></div>
+          <section className="panel detail"><div className="panel-heading"><div><h1>{selectedLabel || "Security deposit"}</h1><p>{selectedLabel === undefined ? short(selection) : "Deposit details"}</p></div><button className="button secondary compact" onClick={() => void refresh([{ id: selection, label: selectedLabel ?? "" }])} disabled={loading}><RefreshCw size={16} /> Refresh</button></div>
+            {directory.issue && directory.entries.has(selection) && <p className="message warning" role="status">Automatic refresh is unavailable. Select Refresh to check this deposit directly.</p>}
             {detail ? <><div className="detail-amount"><div><small>{settled ? "Refunded amount" : detail.state === "pending" ? "Deposit amount" : "Protected amount"}</small><strong>{detail.terms ? `${formatAmount(detail.terms.quantity, display.decimals)} ${display.symbol}` : "Unavailable"}</strong><span>{settled ? "Returned ADA reserve" : "Refundable ADA reserve"}{detail.terms ? ` · ${formatAmount(detail.terms.reserveLovelace, 6)} ADA` : " · Unavailable"}</span></div><Status state={detail.state} /></div>
               {detail.state === "disputed" && <p className="message warning">The deposit remains protected. {explain}</p>}
               {detail.state === "pending" && <p className="message">Funding is awaiting confirmation. Refresh to check the chain.</p>}
@@ -445,11 +464,11 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
                 <dt>Asset policy and name</dt><dd>{detail.terms.asset.policyId} / {detail.terms.asset.assetName || "Empty name"}</dd></>}
               </dl></details>
               <h2 className="history-title">Transaction history</h2><ul className="history-list">{detail.history.map((step) => <HistoryDetails key={step.transactionHash} entry={step} deposit={detail} network={network} {...display} copy={(value) => void copy(value)} />)}</ul>
-            </> : <p className="message" role="status">{results[selection]?.issue || "Checking the deposit on chain…"}</p>}
-          </section></> : screen === "activity" ? <section className="panel main-activity"><div className="panel-heading"><div><h1>Activity</h1><p>Confirmed transactions for deposits you track.</p></div></div>{recent.length ? <ul className="history-list activity-history">{recent.map((step) => <HistoryDetails key={step.transactionHash} entry={step} deposit={results[step.id].view!} network={network} {...display} copy={(value) => void copy(value)} openDeposit={() => select(step.id)} />)}</ul> : activityList()}</section> : <>
+            </> : <p className="message" role="status">{views[selection]?.issue || "Checking the deposit on chain…"}</p>}
+          </section></> : screen === "activity" ? <section className="panel main-activity"><div className="panel-heading"><div><h1>Activity</h1><p>Confirmed transactions for the deposits shown in this workspace.</p></div></div>{recent.length ? <ul className="history-list activity-history">{recent.map((step) => <HistoryDetails key={step.transactionHash} entry={step} deposit={views[step.id].view!} network={network} {...display} copy={(value) => void copy(value)} openDeposit={() => select(step.id)} />)}</ul> : activityList()}</section> : <>
           {screen === "overview" ? <><section className="hero"><div className="hero-content"><span className="hero-label"><ShieldCheck size={17} /> Vehicle rental escrow</span><h1>Secure deposits.<br />No credit card.</h1><p>Create and manage refundable security deposits for vehicle rentals.</p><div className="hero-actions">{providerDemo ? <button className="button hero-primary" onClick={() => navigate("deposits")}><Shield size={19} /> View deposits</button> : <button className="button hero-primary" onClick={create} disabled={!networkOkay}><Plus size={19} /> New deposit</button>}<button className="button hero-secondary" onClick={() => open("track")}>Track a deposit <ArrowRight size={17} /></button></div></div></section>
           <section className="stats" aria-label="Deposit summary">{[
-            { label: "Protected balance", icon: Coins, value: summaryReady ? `${formatAmount(total.toString(), display.decimals)} ${display.symbol}` : "—", hint: "In active escrow" },
+            { label: "Protected balance", icon: Coins, value: summaryReady ? `${formatAmount(total.toString(), display.decimals)} ${display.symbol}` : "—", hint: walletAddress ? "For this address, shown deposits" : "Tracked in this browser" },
             { label: "Active deposits", icon: ShieldCheck, value: summaryReady ? active.length : "—", hint: "Funded, returned or disputed" },
             { label: "Available actions", icon: ArrowDownLeft, value: summaryReady ? actionCount : "—", hint: "For this participant" },
           ].map(({ label, icon: Icon, value, hint }) => <div className="panel stat" key={label}><div><h2>{label}</h2><span className="stat-icon"><Icon size={18} /></span></div><strong>{value}</strong><small>{hint}</small></div>)}</section></> : <div className="section-title"><div><h1>Deposits</h1><p>Manage your vehicle rental guarantees.</p></div>{!providerDemo && <button className="button primary" onClick={create} disabled={!networkOkay}><Plus size={19} /> New deposit</button>}</div>}
@@ -485,7 +504,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
 
     {dialog === "track" && <Modal title="Track a deposit" close={close}>{errors}{feedback}<form onSubmit={(event) => { event.preventDefault(); void task(async () => {
       const id = reference.trim(); if (!refPattern.test(id)) throw new Error("Enter a funding reference in transaction hash#index form.");
-      const view = await client.deposit(id); setResults((existing) => ({ ...existing, [id]: { view } })); addDeposit(id); select(id); setDialog(undefined);
+      const view = await client.deposit(id); setResults((existing) => ({ ...existing, [id]: { view, checkedAt: performance.now() } })); addDeposit(id); select(id); setDialog(undefined);
     }); }}><label>Funding reference<input required maxLength={76} value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Transaction hash#index" /></label><button className="button primary" disabled={busy || !networkOkay}>{busy ? "Checking…" : "Find deposit"}</button></form>
     <form className="alternate-form" onSubmit={loadPlan}><label>Preparation link or sharing code<input value={shareHash} onChange={(event) => setShareHash(event.target.value)} maxLength={550} required placeholder="Paste the link received from a participant" /></label><small>Use the private sharing link to recover approval progress. A funding reference only tracks the deposit.</small><button className="button secondary" disabled={busy || !networkOkay}>Open preparation</button></form></Modal>}
 

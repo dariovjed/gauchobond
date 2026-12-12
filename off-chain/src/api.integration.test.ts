@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deserializeAddress, guard, MeshWallet, mint, output, resolveNativeScriptHash, stringToHex, TxBuilder, YaciProvider } from "@meshsdk/core";
+import { cst, deserializeAddress, guard, MeshWallet, mint, output, resolveNativeScriptHash, stringToHex, TxBuilder, YaciProvider } from "@meshsdk/core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { hasBundledBlueprint } from "./contract.js";
 import { EscrowTransactions } from "./escrow.js";
 import { waitForTx } from "./node.js";
 import { YaciApiChain } from "./api/chain.js";
-import { formatRef, parseRef, type AuthorizationProgress, type Confirmation, type DepositView, type Preparation, type WalletBalance } from "./api/contracts.js";
+import { formatRef, parseRef, type AuthorizationProgress, type Confirmation, type DepositView, type ParticipantDeposits, type Preparation, type WalletBalance } from "./api/contracts.js";
 import { FundingReferences } from "./api/deposits.js";
 import { createApi } from "./api/http.js";
 import { EscrowService } from "./api/service.js";
@@ -150,6 +150,20 @@ async function fundedWallet(provider: YaciProvider) {
     assert(fakeOutput);
     const fakeRef = formatRef(fakeOutput);
     expect(await request(depositPath(fakeRef), 404)).toMatchObject({ error: { code: "DEPOSIT_NOT_FOUND" } });
+    const discovery = (address: string) => `/v1/wallets/${address}/deposits`;
+    for (const address of [renter.address, provider.address]) {
+      const listed = await request<ParticipantDeposits>(discovery(address));
+      expect(listed).toMatchObject({ network: "local", address, asset: { policyId, assetName }, nextPage: null });
+      expect(listed.deposits.map(({ id }) => id)).toEqual([id]);
+      expect(listed.deposits[0]).toEqual(await request(depositPath(id)));
+      expect(listed.deposits[0]).not.toHaveProperty("authorizationToken");
+      expect(listed.deposits[0]).not.toHaveProperty("label");
+    }
+    const outsider = cst.EnterpriseAddress.fromCredentials(0, { type: cst.Cardano.CredentialType.KeyHash, hash: cst.Hash28ByteBase16("11".repeat(28)) }).toAddress().toBech32();
+    const mainnet = cst.EnterpriseAddress.fromCredentials(1, { type: cst.Cardano.CredentialType.KeyHash, hash: cst.Hash28ByteBase16("11".repeat(28)) }).toAddress().toBech32();
+    expect(await request(discovery(outsider))).toMatchObject({ deposits: [], nextPage: null });
+    expect(await request(discovery(mainnet), 400)).toMatchObject({ error: { code: "INVALID_ADDRESS" } });
+    expect(await request(`${discovery(renter.address)}?page=0`, 400)).toMatchObject({ error: { code: "INVALID_REQUEST" } });
     expect(await request(preparePath(id, "return"), 409, { payer: provider.address, currentRef: fakeRef })).toMatchObject({ error: { code: "STALE_PLAN" } });
 
     const returning = await request<Preparation>(preparePath(id, "return"), 200, { payer: provider.address, currentRef: id });
@@ -202,6 +216,7 @@ async function fundedWallet(provider: YaciProvider) {
       { operation: "fund" }, { operation: "return" }, { operation: "refund" },
     ] });
     expect(await request(depositPath(fakeRef), 404)).toMatchObject({ error: { code: "DEPOSIT_NOT_FOUND" } });
+    expect(await request(discovery(provider.address))).toMatchObject({ deposits: [{ id, state: "settled", settlementRef: refund.expectedOutputRef }] });
   }, 180_000);
 
   it("locks an independent dispute until both participants authorize the full resolution", async () => {

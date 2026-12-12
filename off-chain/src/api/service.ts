@@ -5,7 +5,7 @@ import type { ApiChain } from "./chain.js";
 import {
   ApiError, chainUnavailable, formatRef, parseRef, permitsTransition,
   type ApiNetwork, type AssetId, type Confirmation, type DepositTermsDto, type FundingBody,
-  type AuthorizationAccess, type AuthorizationProgress, type AuthorizationRequest, type Operation, type Preparation, type SubmissionBody, type Transition, type TransitionBody, type WalletBalance,
+  type AuthorizationAccess, type AuthorizationProgress, type AuthorizationRequest, type Operation, type ParticipantDeposits, type Preparation, type SubmissionBody, type Transition, type TransitionBody, type WalletBalance,
 } from "./contracts.js";
 import { DepositLineage, type FundingReferences } from "./deposits.js";
 
@@ -88,6 +88,11 @@ export class EscrowService {
   ready() { return this.chain.ready(); }
 
   lookup(id: string) { return this.lineage.lookup(id); }
+
+  async discover(value: string, page: number): Promise<ParticipantDeposits> {
+    const address = keyAddress(value);
+    return { address, network: this.network, asset: this.asset, ...await this.lineage.discover(address, page) };
+  }
 
   async balance(value: string): Promise<WalletBalance> {
     const address = keyAddress(value);

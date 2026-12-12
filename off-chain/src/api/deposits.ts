@@ -7,6 +7,8 @@ import { ApiError, chainUnavailable, formatRef, lineageUnavailable, parseRef, pe
 
 // Load the Node built-in without routing it through Vite's dependency resolver.
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+const pageSize = 4;
+const lastPage = 250;
 
 /** Stores agreed funding references only. Every reported state is re-read from the chain. */
 export class FundingReferences {
@@ -17,7 +19,8 @@ export class FundingReferences {
     this.db.exec(`CREATE TABLE IF NOT EXISTS deposit_origins (
       namespace TEXT NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL,
       PRIMARY KEY (namespace, id)
-    ) STRICT`);
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS deposit_origins_recent ON deposit_origins (namespace, expires DESC, id DESC)`);
   }
 
   register(id: string, expires: number) {
@@ -27,6 +30,14 @@ export class FundingReferences {
   expiry(id: string) {
     return this.db.prepare("SELECT expires FROM deposit_origins WHERE namespace = ? AND id = ?")
       .get(this.namespace, id)?.expires as number | undefined;
+  }
+
+  recent(page: number) {
+    if (!Number.isInteger(page) || page < 1 || page > lastPage) throw new ApiError(400, "INVALID_PAGE", "Choose a registry page from 1 to 250.");
+    const rows = this.db.prepare(`SELECT id FROM deposit_origins WHERE namespace = ?
+      ORDER BY expires DESC, id DESC LIMIT ? OFFSET ?`).all(this.namespace, pageSize + 1, (page - 1) * pageSize);
+    const ids = rows.slice(0, pageSize).map(({ id }) => id as string);
+    return { ids, nextPage: page < lastPage && rows.length > pageSize ? page + 1 : null };
   }
 
   close() { this.db.close(); }
@@ -89,42 +100,76 @@ export class DepositLineage {
   }
 
   async lookup(id: string): Promise<DepositView> {
-    const root = parseRef(id);
+    parseRef(id);
     const expiry = this.origins.expiry(id);
     if (expiry === undefined) throw new ApiError(404, "DEPOSIT_NOT_FOUND", "This funding reference is not registered.");
-    const funding = await this.chain.transaction(root.txHash);
-    if (!funding) {
+    const origin = await this.confirmedOrigin(id);
+    if (!origin) {
       if ((await this.chain.tip()).slot >= expiry) {
         throw new ApiError(404, "DEPOSIT_NOT_FOUND", "Funding did not confirm before the validity interval ended.");
       }
       return { id, state: "pending", currentRef: null, settlementRef: null, terms: null, history: [] };
     }
+    return this.follow(id, origin, await this.liveOutputs());
+  }
+
+  async discover(address: string, page: number) {
+    const { ids, nextPage } = this.origins.recent(page);
+    const matches: { id: string; funding: ChainTransaction; initial: EscrowDeposit }[] = [];
+    for (const id of ids) {
+      const origin = await this.confirmedOrigin(id);
+      if (origin && (origin.initial.renter === address || origin.initial.provider === address)) matches.push({ id, ...origin });
+    }
+    if (!matches.length) return { deposits: [], nextPage };
+    const live = await this.liveOutputs();
+    const earliestSpent = Math.min(...matches.filter(({ id }) => !live.has(id)).map(({ funding }) => funding.blockHeight));
+    let history: Promise<ChainTransaction[]> | undefined;
+    const deposits: DepositView[] = [];
+    const known = new Map(matches.map(({ funding }) => [funding.hash, funding]));
+    for (const match of matches) deposits.push(await this.follow(match.id, match, live, () => history ??= this.history(earliestSpent, known)));
+    return { deposits, nextPage };
+  }
+
+  private async liveOutputs() {
+    return new Set((await this.chain.fetchAddressUTxOs(this.escrow.address)).map(({ input }) => formatRef(input)));
+  }
+
+  private async confirmedOrigin(id: string) {
+    const root = parseRef(id);
+    const funding = await this.chain.transaction(root.txHash);
+    if (!funding) return undefined;
     const rootOutput = funding.outputs.find(({ input }) => compareRefs(input, root) === 0);
     const initial = funding.valid && rootOutput ? this.readEscrow(rootOutput) : undefined;
     if (!initial || initial.state !== "funded" || initial.policyId !== this.asset.policyId || initial.assetName !== this.asset.assetName) {
       throw lineageUnavailable();
     }
+    return { funding, initial };
+  }
 
+  private async history(fromBlock: number, known: ReadonlyMap<string, ChainTransaction>) {
+    const candidates = await this.chain.addressHistory(this.escrow.address, fromBlock);
+    const transactions: ChainTransaction[] = [];
+    for (let offset = 0; offset < candidates.length; offset += 8) {
+      const page = await Promise.all(candidates.slice(offset, offset + 8).map((txHash) => known.get(txHash) ?? this.chain.transaction(txHash)));
+      for (const transaction of page) {
+        if (!transaction) throw chainUnavailable();
+        transactions.push(transaction);
+      }
+    }
+    return transactions;
+  }
+
+  private async follow(id: string, { funding, initial }: { funding: ChainTransaction; initial: EscrowDeposit }, unspent: Set<string>,
+    readHistory = () => this.history(funding.blockHeight, new Map([[funding.hash, funding]]))): Promise<DepositView> {
     let deposit: EscrowDeposit = initial;
     const terms = termsDto(initial);
-    const history: HistoryEntry[] = [{ operation: "fund", transactionHash: root.txHash, outputRef: id, ...evidence(funding, terms) }];
-    const unspent = new Set((await this.chain.fetchAddressUTxOs(this.escrow.address)).map(({ input }) => formatRef(input)));
-    const transactions = new Map<string, ChainTransaction>();
+    const history: HistoryEntry[] = [{ operation: "fund", transactionHash: funding.hash, outputRef: id, ...evidence(funding, terms) }];
+    let transactions: ChainTransaction[] | undefined;
     const scriptHash = deserializeAddress(this.escrow.address).scriptHash;
     while (!unspent.has(formatRef(deposit.ref))) {
-      if (transactions.size === 0) {
-        const candidates = (await this.chain.addressHistory(this.escrow.address, funding.blockHeight)).filter((txHash) => txHash !== root.txHash);
-        // Bound concurrent requests to the indexer when reconstructing older histories.
-        for (let offset = 0; offset < candidates.length; offset += 8) {
-          const page = await Promise.all(candidates.slice(offset, offset + 8).map((txHash) => this.chain.transaction(txHash)));
-          for (const transaction of page) {
-            if (!transaction) throw chainUnavailable();
-            transactions.set(transaction.hash, transaction);
-          }
-        }
-      }
+      transactions ??= (await readHistory()).filter(({ blockHeight, hash }) => blockHeight >= funding.blockHeight && hash !== funding.hash);
       const current = deposit;
-      const consumers = [...transactions.values()].filter(({ valid, inputs }) =>
+      const consumers = transactions.filter(({ valid, inputs }) =>
         valid && inputs.some(({ input }) => compareRefs(input, current.ref) === 0));
       if (consumers.length !== 1) throw lineageUnavailable();
       const spend = consumers[0];
