@@ -66,3 +66,39 @@ just frontend
 ```
 
 The application and API listen on loopback. Check `http://127.0.0.1:5173/api/ready` for `preprod`. In the web workspace, use **Track a deposit** with either **funded** transaction hash above followed by `#0`. The workspace should show **Settled** and three confirmed history entries for each. A new SQLite database starts without these registered funding references. If you used a custom `GAUCHOBOND_API_DB` during validation, supply that same path here.
+
+### Track published deposits from a fresh checkout
+
+Use this read-only walkthrough to see the two published settlements in the workspace. It needs the built API, anonymous Koios access or an externally supplied key, and free local web and API ports. It uses a fresh SQLite file containing only two public funding references. At lookup time the API obtains the confirmed data from Preprod and verifies the deposit lineage.
+
+Run from the repository root in a shell that has sourced the public template as shown in the [quick start](../README.md#run-it). Run `just build` first to compile the API.
+
+~~~sh
+(
+  set -e
+  evidence_dir=$(mktemp -d)
+  trap 'rm -rf -- "$evidence_dir"' EXIT
+  export GAUCHOBOND_API_DB="$evidence_dir/evidence.sqlite"
+
+  node --input-type=module <<'JS'
+import { FundingReferences } from "./off-chain/dist/api/deposits.js";
+import { KoiosApiChain } from "./off-chain/dist/api/koios.js";
+
+const env = process.env;
+const chain = new KoiosApiChain(new URL(env.INDEXER_URL), env.KOIOS_API_TOKEN || undefined);
+const { identity } = await chain.identifyNetwork("preprod");
+const namespace = identity + ":" + env.GAUCHOBOND_ASSET_POLICY + env.GAUCHOBOND_ASSET_NAME;
+const references = new FundingReferences(env.GAUCHOBOND_API_DB, namespace);
+try {
+  references.register("dc8761e3885940f2b5a829524613eff6ac0ea1fae4e406bd41501abb43018273#0", 0);
+  references.register("bd9c1ae1f058d5dfc806df712e9870d338c138e77ca27e741b5ffe93c8bb9d8f#0", 0);
+} finally {
+  references.close();
+}
+JS
+
+  just frontend
+)
+~~~
+
+Open http://127.0.0.1:5173 and check for **Cardano Preprod**. Choose **Track a deposit** and paste one of the two funding references above. The first history should show funding, return and refund for **12.5 Test GB-TEST** with **4 ADA** returned. The second should show funding, dispute and resolution for **7.5 Test GB-TEST** with **4 ADA** returned. Each history lists three confirmed transactions with explorer links. Press Ctrl+C to stop and discard the temporary registry.
