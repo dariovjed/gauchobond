@@ -259,13 +259,14 @@ async function recoverIn(other: Page, first: Page, draft: Preparation) {
   return link;
 }
 
-test("desktop funds a deposit, confirms return and settles the exact mutual refund", async ({ page, browser }, info) => {
+test("a browser six minutes ahead funds 100 Test USD and settles the exact cross-session refund", async ({ page, browser }, info) => {
   const failures = collectRuntime(page);
   const context = await browser.newContext({ baseURL: site, viewport: { width: 1440, height: 900 } });
   const providerPage = await context.newPage();
   const otherFailures = collectRuntime(providerPage);
   try {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.clock.setFixedTime(new Date(Date.now() + 360_000));
     await Promise.all([start(page), start(providerPage)]);
     await button(providerPage, "Rental provider").click();
     await expect(providerPage.getByRole("heading", { name: "No deposits yet" })).toBeVisible();
@@ -293,6 +294,11 @@ test("desktop funds a deposit, confirms return and settles the exact mutual refu
     await modal(page).getByLabel("Deposit amount", { exact: false }).fill("100");
     await checkA11y(page);
     const fund = await prepare(page, "Review deposit", "Fund deposit");
+    expect(await page.evaluate(() => Date.now())).toBeGreaterThan(Date.parse(fund.expiresAt));
+    await expect(modal(page).getByText("0/1 signatures collected")).toBeVisible();
+    await expect(modal(page).getByRole("timer")).toHaveText(/^[45]:[0-5][0-9]$/);
+    await expect(modalButton(page, "Sign transaction")).toBeEnabled();
+    console.info(`DEV005.2 FRESH ${fund.bodyHash} ${await modal(page).getByRole("timer").textContent()} 0/1 sign enabled with browser UTC beyond server expiry`);
     await submit(page, fund, [await sign(page, fund, "renter")]);
     const funded = await openConfirmed(page, fund, "Funded");
     expect(funded.terms?.quantity).toBe("100000000");
@@ -495,7 +501,7 @@ test("browser explains a failed API connection and recovers on retry", async ({ 
 });
 
 test("expired funding preparation can be replaced without copying an earlier approval", async ({ page }, info) => {
-  await page.clock.install();
+  await page.clock.install({ time: new Date(Date.now() + 360_000) });
   await start(page);
   await button(page, "New deposit").click();
   const expired = await prepareFunding(page, "REPLACE-PREPARATION", "2.25");
@@ -513,10 +519,10 @@ test("expired funding preparation can be replaced without copying an earlier app
   const fresh = await (await response).json() as Preparation;
   expect(fresh.bodyHash).not.toBe(expired.bodyHash);
   expect(fresh.terms).toEqual(expired.terms);
-  await page.clock.setFixedTime(new Date());
   await expect(modal(page).getByText("0/1 signatures collected")).toBeVisible();
   await expect(modalButton(page, "Sign transaction")).toBeEnabled();
   await expect(modalButton(page, "Submit transaction")).toBeDisabled();
+  console.info(`DEV005.2 REPLACEMENT ${expired.bodyHash} -> ${fresh.bodyHash} 0/1 sign enabled`);
   await safeStorage(page);
 });
 

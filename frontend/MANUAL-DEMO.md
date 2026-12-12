@@ -55,3 +55,17 @@ The role switch selects disposable local test identities. Browser-wallet consent
 ## Shut down or restart
 
 Press Ctrl+C in the macOS SSH terminal, then Ctrl+C in the Ubuntu demo terminal. The demo runner stops its Vite, API and signer processes and removes only its Compose project, network, and data volume. To restart, repeat the commands above. A fresh demo has a fresh chain, mock asset, and test identities. Previous demo references belong to the earlier chain.
+
+## Product Owner retest for DEV-005.2
+
+When ready to replace the original diagnostic demo, use Ctrl+C in its Ubuntu terminal. Leave it running if the original local chain still needs investigation. Stop it before updating or launching the corrected build on the same checkout and port.
+
+```sh
+cd /home/dario/projects/gauchobond
+git pull --ff-only
+git log -1 --oneline
+export PATH="/home/dario/.local/opt/cardano-toolchain/just/1.59.0:/home/dario/.local/opt/cardano-toolchain/aiken/1.1.24:$PATH"
+GAUCHOBOND_NETWORK=local GAUCHOBOND_WEB_PORT=5173 just demo
+```
+
+Match the Git revision to the published DEV-005.2 correction. Wait for the printed readiness URL. From a second VM terminal, run `curl -fsSi http://127.0.0.1:5173/api/ready` and check for the `X-GauchoBond-Server-Time` header and the `local` network. Reload both browser windows. Resume **FR-02** with a 100 Test USD deposit and confirm **0/1 signatures**, a live countdown and enabled **Sign transaction**. For **FR-02.1**, let a review expire and select **Prepare again**. Check that the replacement has a new body hash, **0/1 signatures** and enabled signing. Sign and submit the fresh body. Once funding confirms and appears in the provider session, resume **FR-03 through FR-10**.
