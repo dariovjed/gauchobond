@@ -52,6 +52,14 @@ An error response has the form `{"error":{"code":"STALE_PLAN","message":"…","r
 
 ## Tracking and limits
 
+### Participant deposit discovery
+
+`GET /v1/wallets/{address}/deposits?page=1` lists confirmed, application-registered deposits for one exact public test payment address. Use `nextPage` to continue. A page checks up to four registry entries and may have no matches. Start again at page 1 to check for newly registered deposits. Discovery covers at most 250 pages. An exact original funding reference can still be looked up directly.
+
+The API selects funding references from the SQLite namespace for the configured chain genesis and test asset. It checks each confirmed funding output and matches the address against its verified renter and provider, then follows the same verified lineage as direct lookup. This also works with existing registry entries. Discovery shares the script UTxO snapshot and bounded lineage history within a page. Unconfirmed, unregistered or unrelated lookalike outputs are excluded.
+
+Address filtering is public and provides no authentication or signing authorization. It returns public chain-derived state only. Rental labels stay in browser storage. The configured network, chain genesis and test asset select the registry namespace. Local Yaci and Preprod references cannot be discovered across namespaces.
+
 ### Shared authorization and wallet holdings
 
 A newly created preparation may return `authorizationToken`. Its bearer scope is the specific `bodyHash` and `depositId`. `POST /v1/transactions/{hash}/authorization` takes `{ depositId, token }` and returns the immutable preparation, signed key hashes and phase. Add `witnessSet` to record one verified required vkey witness on that body. Extra witness data is discarded. Responses never return the token or retained witness CBOR. The legacy hash lookup still serves the unsigned draft for independent signers and does not disclose shared progress. A repeated build of an identical body does not reissue its sharing token.

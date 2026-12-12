@@ -34,11 +34,16 @@ Open **http://127.0.0.1:5173/** in your existing browser. Use `127.0.0.1` in the
 
 1. Check for **Local Devnet** and **LOCAL DEMO**. Select **Renter**, choose **New deposit**, and enter an example rental label and `12.50`. The amount is denominated in **Test USD**. The review shows the 4 ADA reserve and transaction fee.
 2. Select **Sign transaction**, then **Submit transaction**. Wait for **Confirmed on chain**, open the confirmed deposit, and check that its state is **Funded**. The overview shows `12.5 Test USD` in protected funds.
-3. Open the deposit, switch to **Rental provider**, and choose **Confirm return**. Sign and submit. Open the confirmed deposit and check for **Returned**.
+3. Open a separate browser profile or private window on the same loopback workspace and select **Rental provider**. The funded deposit appears after indexing and the next discovery refresh. It uses its funding identifier in the fresh browser. Open it and choose **Confirm return**. Sign and submit. Open the confirmed deposit and check for **Returned** in both sessions. Use **Refresh** on an older or manually tracked detail when needed.
 4. Choose **Refund deposit** and sign as **Renter**. At **1/2 signatures collected**, use **Share preparation** and open the private link in a fresh browser profile or private window through the same tunnel. In the review choose **Rental provider**. Verify that the body hash and existing signature match the first session. Sign and submit at **2/2**. Both sessions can open the confirmed deposit. The detail view shows the refunded asset, returned ADA reserve, and confirmed transaction history. You can also switch demo participants inside a single review.
 5. Create a separate deposit for `7.50 Test USD`. Open a dispute from either participant. Check that the detail view shows **Disputed** and explains that funds may remain locked. Choose **Resolve dispute**, collect both witnesses in the same review, submit, and open the confirmed settlement.
 
 The role switch selects disposable local test identities. Browser-wallet consent and signing are a separate workflow.
+
+## Product Owner final retest for DEV-005.1
+
+1. In separate renter and provider sessions, fund a deposit and wait for it to appear automatically in the provider's list. Compare the protected amount, then confirm return as provider and check both sessions. Reopen the two wallet modals after funding to compare wallet-held amounts with the value locked and the renter's exact funding fee.
+2. Share the refund at 1/2 approvals. Check the identical body hash in the other session, sign, submit, and verify the same settled history and returned reserve in both. Repeat with a separate deposit opened as a dispute. Use **Track deposit** once with an original funding reference as a recovery check.
 
 ## Product Owner retest for DEV-005
 
