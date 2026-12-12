@@ -96,6 +96,10 @@ async function run() {
     const status = error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 503;
     return reply.code(status).send({ error: { code: "DEMO_REQUEST", message: status < 500 ? "Invalid local demo request." : "The local demo could not complete this request." } });
   });
+  demo.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("X-GauchoBond-Server-Time", String(Date.now()));
+    return payload;
+  });
 
   try {
     const apiUrl = await api.listen({ host: "127.0.0.1", port: 0 });
@@ -139,9 +143,11 @@ async function run() {
       }
       const fetched = await call(`/v1/transactions/${bodyHash}/preparation`);
       if (fetched.status !== 200) return reply.code(fetched.status).send(fetched.result);
-      if (fetched.result.unsignedCbor !== plan.unsignedCbor || fetched.result.expiresAt !== plan.expiresAt ||
-          fetched.result.network !== "local" || (await chain.tip()).slot >= plan.validity.invalidHereafter) {
-        return reply.code(409).send({ error: { code: "STALE_PLAN", message: "The demo preparation expired. Prepare a new transaction." } });
+      if (fetched.result.unsignedCbor !== plan.unsignedCbor || fetched.result.expiresAt !== plan.expiresAt || fetched.result.network !== "local") {
+        return reply.code(409).send({ error: { code: "STALE_PLAN", message: "The demo preparation changed. Open a fresh review." } });
+      }
+      if ((await chain.tip()).slot >= plan.validity.invalidHereafter || Date.parse(plan.expiresAt) <= Date.now()) {
+        return reply.code(409).send({ error: { code: "PREPARATION_EXPIRED", message: "The demo preparation expired. Prepare a new transaction." } });
       }
       if (plan.currentRef) {
         const deposit = await call(`/v1/deposits/${encodeURIComponent(plan.depositId)}`);

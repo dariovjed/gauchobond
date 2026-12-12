@@ -21,6 +21,10 @@ export function createApi(service: Service, logging = false) {
       throw new ApiError(415, "UNSUPPORTED_CONTENT_TYPE", "Send an application/json request body.");
     }
   });
+  api.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("X-GauchoBond-Server-Time", String(Date.now()));
+    return payload;
+  });
   api.addHook("onResponse", async (request, reply) => {
     request.log.info({ route: request.routeOptions.url ?? "unmatched", method: request.method, statusCode: reply.statusCode }, "request complete");
   });

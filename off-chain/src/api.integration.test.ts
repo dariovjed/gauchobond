@@ -8,7 +8,7 @@ import { hasBundledBlueprint } from "./contract.js";
 import { EscrowTransactions } from "./escrow.js";
 import { waitForTx } from "./node.js";
 import { YaciApiChain } from "./api/chain.js";
-import { formatRef, parseRef, type AuthorizationProgress, type Confirmation, type DepositView, type ParticipantDeposits, type Preparation, type WalletBalance } from "./api/contracts.js";
+import { chainUnavailable, formatRef, parseRef, type AuthorizationProgress, type Confirmation, type DepositView, type ParticipantDeposits, type Preparation, type WalletBalance } from "./api/contracts.js";
 import { FundingReferences } from "./api/deposits.js";
 import { createApi } from "./api/http.js";
 import { EscrowService } from "./api/service.js";
@@ -208,6 +208,7 @@ async function fundedWallet(provider: YaciProvider) {
     await confirm(refund.bodyHash, "MUTUAL_REFUND");
     await payout(refund, currentRef, "12500000");
     expect((await submit(competing.bodyHash, competingWitnesses, 409)).error?.code).toBe("STALE_PLAN");
+    expect(await request(`/v1/transactions/${competing.bodyHash}/preparation`, 409)).toMatchObject({ error: { code: "STALE_PLAN" } });
     expect((await chain.fetchAddressUTxOs(escrow.address)).map(({ input }) => formatRef(input))).toContain(fakeRef);
 
     await closeApi?.();
@@ -242,11 +243,21 @@ async function fundedWallet(provider: YaciProvider) {
     const witness = await signedBy(draft, renter);
     const access = shared(draft);
     await request(sharePath(draft), 200, { ...access, witnessSet: witness });
+    const canonical = `/v1/transactions/${draft.bodyHash}/preparation`;
+    const tip = vi.spyOn(chain, "tip");
+    try {
+      tip.mockRejectedValueOnce(chainUnavailable());
+      expect(await request(canonical, 503)).toMatchObject({ error: { code: "PROVIDER_UNAVAILABLE" } });
+      tip.mockResolvedValueOnce({ slot: draft.validity.invalidHereafter, blockHeight: 1 });
+      expect(await request(canonical, 409)).toMatchObject({ error: { code: "PREPARATION_EXPIRED" } });
+      expect(await request(canonical)).toMatchObject({ bodyHash: draft.bodyHash });
+    } finally { tip.mockRestore(); }
     const mock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(draft.expiresAt) + 1);
     try {
       expect(await request(sharePath(draft), 200, access)).toMatchObject({ phase: "expired" });
-      expect(await request(sharePath(draft), 409, { ...access, witnessSet: witness })).toMatchObject({ error: { code: "STALE_PLAN" } });
-      expect(await request("/v1/transactions/submit", 409, { bodyHash: draft.bodyHash, authorization: access })).toMatchObject({ error: { code: "STALE_PLAN" } });
+      expect(await request(canonical, 409)).toMatchObject({ error: { code: "PREPARATION_EXPIRED" } });
+      expect(await request(sharePath(draft), 409, { ...access, witnessSet: witness })).toMatchObject({ error: { code: "PREPARATION_EXPIRED" } });
+      expect(await request("/v1/transactions/submit", 409, { bodyHash: draft.bodyHash, authorization: access })).toMatchObject({ error: { code: "PREPARATION_EXPIRED" } });
     } finally { mock.mockRestore(); }
     const actual = await chain.fetchAddressUTxOs(renter.address);
     const totals = new Map<string, bigint>();

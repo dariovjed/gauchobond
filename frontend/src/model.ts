@@ -47,9 +47,9 @@ export function eligibleActions(deposit: DepositView, identity?: Pick<Identity, 
 }
 
 export function secondsRemaining(draft: Preparation, now: number, tip?: Readiness) {
-  const expiry = Date.parse(draft.expiresAt);
-  if (!Number.isFinite(expiry) || (tip && tip.slot >= draft.validity.invalidHereafter)) return 0;
-  return Math.max(0, Math.ceil((expiry - now) / 1000));
+  if (tip?.network === draft.network && tip.slot >= draft.validity.invalidHereafter) return 0;
+  if (draft.deadline === null) return null;
+  return Math.max(0, Math.ceil((draft.deadline - now) / 1000));
 }
 
 export type Witness = { bodyHash: string; keyHash: string; witnessSet: string };

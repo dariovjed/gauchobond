@@ -13,7 +13,7 @@ const terms = { renter: "renter", provider: "provider", asset, quantity: "125000
 const draft: Preparation = {
   operation: "refund", network: "local", depositId: `${bodyHash}#0`, currentRef: `${bodyHash}#0`, expectedOutputRef: `${bodyHash}#1`,
   bodyHash, unsignedCbor: "a1", terms, requiredSigners: [{ keyHash, roles: ["guard"] }], payer: "renter", feeLovelace: "250000",
-  payerInputs: [], collateral: null, validity: { invalidBefore: null, invalidHereafter: 25 }, expiresAt: new Date(50_000).toISOString(),
+  payerInputs: [], collateral: null, validity: { invalidBefore: null, invalidHereafter: 25 }, expiresAt: new Date(50_000).toISOString(), deadline: 50_000,
 };
 const client = (override: Partial<Client> = {}) => ({ ...createClient("/api"),
   ready: async () => ({ status: "ready" as const, network: "local" as const, asset, slot: 10, blockHeight: 1 }), ...override,
@@ -61,6 +61,22 @@ describe("financial and lifecycle presentation", () => {
 });
 
 describe("typed API and CIP-30", () => {
+  it("anchors preparation TTL to server time and monotonic elapsed time", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+    const wall = vi.spyOn(Date, "now").mockReturnValue(500_000);
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(draft, { headers: { "X-GauchoBond-Server-Time": "20000" } }))
+      .mockResolvedValueOnce(Response.json(draft));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const api = createClient("/api");
+      const prepared = await api.preparation(bodyHash);
+      expect(secondsRemaining(prepared, performance.now())).toBe(30);
+      wall.mockReturnValue(100);
+      expect(secondsRemaining(prepared, 30_001)).toBe(1);
+      expect(secondsRemaining(prepared, 31_000)).toBe(0);
+      expect(secondsRemaining(await api.preparation(bodyHash), 1000)).toBeNull();
+    } finally { clock.mockRestore(); wall.mockRestore(); }
+  });
   it("encodes a funding reference and exposes structured errors", async () => {
     const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "LINEAGE_UNAVAILABLE", message: "History unavailable" } }), { status: 409 }));
     vi.stubGlobal("fetch", fetch);

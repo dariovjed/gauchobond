@@ -62,13 +62,13 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   const [draftLabel, setDraftLabel] = useState("");
   const [witnesses, setWitnesses] = useState<Record<string, Witness>>({});
   const [signedKeys, setSignedKeys] = useState<string[]>([]);
-  const [unavailable, setUnavailable] = useState(false);
+  const [draftProblem, setDraftProblem] = useState<"expired" | "stale" | "missing">();
   const [recovery, setRecovery] = useState<"checking" | "available" | "unavailable" | "retry">("checking");
   const [recoveryAttempt, setRecoveryAttempt] = useState(0);
   const [imported, setImported] = useState("");
   const [tx, setTx] = useState<Confirmation>();
   const [submitted, setSubmitted] = useState(false);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => performance.now());
   const [shared, setShared] = useState("");
   const [form, setForm] = useState({ label: "", provider: "", amount: "" });
   const [reference, setReference] = useState("");
@@ -147,15 +147,19 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   }
 
   function showDraft(prepared: Preparation, label = "") {
-    setDraft(prepared); setDraftLabel(label); setWitnesses({}); setSignedKeys([]); setUnavailable(false); setRecovery("checking"); setImported(""); setTx(undefined);
-    setSubmitted(false); setNow(Date.now()); setShared(""); setDialog("review");
+    setDraft(prepared); setDraftLabel(label); setWitnesses({}); setSignedKeys([]); setDraftProblem(undefined); setRecovery("checking"); setImported(""); setTx(undefined);
+    setSubmitted(false); setNow(performance.now()); setShared(""); setDialog("review");
   }
 
   async function task(work: () => Promise<void>) {
     setBusy(true); setIssue(""); setNotice("");
     try { await work(); }
     catch (error) {
-      if (error instanceof RequestError && ["STALE_PLAN", "INVALID_STATE"].includes(error.code) && dialog === "review") setUnavailable(true);
+      if (error instanceof RequestError && dialog === "review") {
+        if (error.code === "PREPARATION_EXPIRED") setDraftProblem("expired");
+        if (["STALE_PLAN", "INVALID_STATE"].includes(error.code)) setDraftProblem("stale");
+        if (error.code === "PLAN_NOT_FOUND") setDraftProblem("missing");
+      }
       setIssue(readError(error));
     }
     finally { setBusy(false); }
@@ -187,7 +191,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
     }
     showDraft({ ...progress.preparation, authorizationToken: token });
     setSignedKeys(progress.signedKeys);
-    setUnavailable(progress.phase === "expired");
+    if (progress.phase === "expired") setDraftProblem("expired");
     if (progress.phase === "submitted" || progress.phase === "expired") {
       setSubmitted(progress.phase === "submitted");
       const result = await client.confirmation(hash);
@@ -206,7 +210,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
 
   useEffect(() => {
     if (!draft || dialog !== "review") return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setNow(performance.now()), 1000);
     return () => clearInterval(timer);
   }, [draft, dialog]);
   const checking = draft && submitted && tx?.status !== "confirmed" && tx?.status !== "invalid";
@@ -219,9 +223,12 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         const progress = await client.authorization(draft.bodyHash, access);
         if (!active) return;
         setSignedKeys((previous) => [...new Set([...previous, ...progress.signedKeys])]);
-        if (progress.phase === "expired") setUnavailable(true);
+        if (progress.phase === "expired") setDraftProblem("expired");
         if (progress.phase === "submitted") setSubmitted(true);
-      } catch { /* The next update or an explicit action retries the connection. */ }
+      } catch (error) {
+        if (active && error instanceof RequestError && error.code === "PLAN_NOT_FOUND") setDraftProblem("missing");
+        // Transient errors do not establish expiry or stale inputs.
+      }
     }, 2500);
     return () => { active = false; clearInterval(timer); };
   }, [client, dialog, draft, submitted, tx?.status]);
@@ -272,9 +279,9 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   });
 
   const sign = () => void task(async () => {
-    if (!draft || !identity || submitted || unavailable || !canSign || !networkOkay || draft.network !== network || !secondsRemaining(draft, Date.now(), ready)) throw new Error("This preparation is unavailable. Prepare a fresh transaction.");
+    if (!draft || !identity || submitted || draftProblem || !canSign || !networkOkay || draft.network !== network || !secondsRemaining(draft, performance.now(), ready)) throw new Error("This preparation is unavailable for signing.");
     const latest = await client.preparation(draft.bodyHash);
-    if (latest.unsignedCbor !== draft.unsignedCbor || latest.expiresAt !== draft.expiresAt) throw new Error("The preparation changed. Open a fresh review and collect new witnesses.");
+    if (latest.unsignedCbor !== draft.unsignedCbor || latest.expiresAt !== draft.expiresAt) throw new RequestError("STALE_PLAN", "The preparation changed. Open a fresh review and collect new witnesses.");
     const access = accessFor(draft);
     const witnessSet = localDemo ? await localDemo.sign(role, draft.bodyHash, access) : await wallet?.sign(draft);
     const witness = validateWitness(draft, { bodyHash: draft.bodyHash, keyHash: identity.keyHash, witnessSet });
@@ -285,7 +292,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
   });
 
   const submit = () => void task(async () => {
-    if (!draft || !networkOkay || unavailable || !canSubmit || draft.network !== network || !secondsRemaining(draft, Date.now(), ready)) throw new Error("This preparation expired or is unavailable for submission.");
+    if (!draft || !networkOkay || draftProblem || !canSubmit || draft.network !== network || !secondsRemaining(draft, performance.now(), ready)) throw new Error("This preparation is unavailable for submission.");
     const authorization = accessFor(draft);
     const body = authorization ? { bodyHash: draft.bodyHash, authorization } : { bodyHash: draft.bodyHash, witnessSets: draft.requiredSigners.map(({ keyHash }) => witnesses[keyHash].witnessSet) };
     try {
@@ -325,6 +332,14 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
     setNotice("New preparation ready. Collect fresh signatures for this transaction.");
   });
 
+  const checkTiming = () => void task(async () => {
+    if (!draft) return;
+    const latest = await client.preparation(draft.bodyHash);
+    if (latest.unsignedCbor !== draft.unsignedCbor || latest.expiresAt !== draft.expiresAt) throw new RequestError("STALE_PLAN", "The preparation changed. Open a fresh review and collect new witnesses.");
+    setDraft({ ...draft, deadline: latest.deadline });
+    setNow(performance.now());
+  });
+
   const openConfirmed = () => {
     if (!draft) return;
     addDeposit(draft.depositId, draftLabel); select(draft.depositId); void refresh([{ id: draft.depositId, label: draftLabel }]);
@@ -358,9 +373,10 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
     .sort((first, second) => (second.confirmedAt ?? "").localeCompare(first.confirmedAt ?? ""));
   const detail = selection ? views[selection]?.view : undefined;
   const selectedLabel = saved.find(({ id }) => id === selection)?.label;
-  const remaining = draft && !unavailable ? secondsRemaining(draft, now, ready) : 0;
-  const expiredOnChain = Boolean(draft && ready && ready.slot >= draft.validity.invalidHereafter);
-  const needsRecovery = Boolean(draft && dialog === "review" && ((!remaining && !submitted) ||
+  const remaining = draft ? secondsRemaining(draft, now, ready) : null;
+  const expiredOnChain = Boolean(draft && ready && ready.network === draft.network && ready.slot >= draft.validity.invalidHereafter);
+  const canUseDraft = !draftProblem && remaining !== null && remaining > 0;
+  const needsRecovery = Boolean(draft && dialog === "review" && (((draftProblem || remaining === 0) && !submitted) ||
     (submitted && tx?.status === "unconfirmed" && expiredOnChain) || tx?.status === "invalid"));
   useEffect(() => {
     if (!draft || !needsRecovery) return;
@@ -453,7 +469,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
               {!settled && <p className="muted next-action">{nextDepositAction(detail, identity)}</p>}
               <div className="action-row">{eligibleActions(detail, identity).map((operation) => <button key={operation} className={`button ${operation === "dispute" ? "secondary" : "primary"}`} disabled={busy || !networkOkay} onClick={() => prepareTransition(detail, operation)}>{operations[operation]}</button>)}</div>
               {currentDraft && tx?.status !== "confirmed" && !settled && <button className="button secondary compact resume-preparation" onClick={() => open("review")}>Resume preparation</button>}
-              <DepositTimeline deposit={detail} draft={remaining || submitted ? currentDraft : undefined} collected={collected.size} pending={submitted} status={tx?.status} />
+              <DepositTimeline deposit={detail} draft={canUseDraft || submitted ? currentDraft : undefined} collected={collected.size} pending={submitted} status={tx?.status} />
               <details className="technical"><summary>Transaction details</summary><p className="muted">Share the original funding reference to track this deposit. The rental label stays in this browser.</p><dl>
                 <dt>Deposit ID</dt><dd>{referenceValue("deposit identifier", detail.id)}</dd>
                 <dt>Original funding reference</dt><dd>{referenceValue("original funding reference", detail.id)}</dd>
@@ -526,7 +542,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         <dt>Network transaction fee</dt><dd>{formatAmount(draft.feeLovelace, 6)} ADA</dd>
         <dt>Fee payer</dt><dd title={draft.payer}>{draft.payer === draft.terms.renter ? roles.renter : draft.payer === draft.terms.provider ? roles.provider : short(draft.payer)}</dd>
         {draft.collateral && <><dt>Script collateral at risk</dt><dd>{formatAmount(draft.collateral.atRiskLovelace, 6)} ADA</dd></>}
-        {!submitted && <><dt>Preparation expires in</dt><dd><span role="timer">{remaining > 0 ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}` : "Expired"}</span></dd></>}
+        {!submitted && <><dt>Preparation expires in</dt><dd><span role="timer">{draftProblem === "stale" ? "Inputs changed" : draftProblem === "missing" ? "Unavailable" : draftProblem === "expired" || remaining === 0 ? "Expired" : remaining === null ? "Timing unavailable" : `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`}</span></dd></>}
       </dl>
       <details className="technical finance-notes"><summary>How ADA reserve, fees and collateral work</summary>
         <p>The reserve stays with the protected asset in escrow and returns to the renter on settlement. The payer funds the network fee separately to process the transaction.</p>
@@ -534,7 +550,8 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         <p>This workspace uses test assets with no financial backing.</p>
       </details>
       {(draft.operation === "dispute" || draft.operation === "resolve") && !submitted && <p className="message warning">{explain}</p>}
-      {needsRecovery && <p className="message warning" role="status">This preparation expired or its inputs changed. {recovery === "checking" ? "Checking the current chain state…" : recovery === "available" ? "Prepare again and collect fresh signatures." : recovery === "retry" ? "The current chain state is unavailable." : "This action is unavailable for the current deposit or participant."}</p>}
+      {needsRecovery && <p className="message warning" role="status">{draftProblem === "stale" ? "The transaction inputs changed." : draftProblem === "missing" ? "This preparation is no longer available." : tx?.status === "invalid" ? "The chain rejected this transaction." : "This preparation expired."} {recovery === "checking" ? "Checking the current chain state…" : recovery === "available" ? "Prepare again and collect fresh signatures." : recovery === "retry" ? "The current chain state is unavailable." : "This action is unavailable for the current deposit or participant."}</p>}
+      {!submitted && !draftProblem && remaining === null && <p className="message warning" role="status">The API did not provide preparation timing. Check again before signing.</p>}
       {draft.network !== network && <p className="message error">This preparation belongs to a different network.</p>}
       {localDemo && !draft.authorizationToken && !submitted && <p className="message">Open the private link or sharing code to approve this preparation.</p>}
       {(!submitted || tx?.status !== "confirmed") && <section className="signature-panel" aria-label="Required signatures">
@@ -543,7 +560,7 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
         <ul className="signer-list">{signerTitles.map(({ keyHash, title }) => <li key={keyHash}>
           <span><Wallet size={16} /> {title}</span><strong className={collected.has(keyHash) ? "signed" : ""}>{collected.has(keyHash) ? "Witness collected" : "Awaiting approval"}</strong>
         </li>)}</ul>
-        {!submitted && remaining > 0 && <p className="muted">{nextSigner ? (nextSigner.keyHash === identity?.keyHash ? "Your signature is required." : `Next approval: ${nextSigner.title}.`) : "All required signatures are collected. Submit to confirm on chain."}</p>}
+        {!submitted && canUseDraft && <p className="muted">{nextSigner ? (nextSigner.keyHash === identity?.keyHash ? "Your signature is required." : `Next approval: ${nextSigner.title}.`) : "All required signatures are collected. Submit to confirm on chain."}</p>}
       </section>}
       {localDemo && !submitted && !canSubmit && (draft.requiredSigners.length > 1 || !canSign) && <>
         <p className="muted">Switch demo participants here, or open the shared preparation in a separate browser session.</p>
@@ -551,22 +568,22 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
       </>}
       {!localDemo && !submitted && <button className="button secondary compact" onClick={() => openWallet(true)}><Wallet size={16} /> {identity ? "Switch signing wallet" : "Connect wallet to sign"}</button>}
       <div className="body-reference"><strong>Transaction body hash</strong>{referenceValue("transaction body hash", draft.bodyHash)}</div>
-      {draft.authorizationToken && draft.requiredSigners.length > 1 && nextSigner && remaining > 0 && !submitted && <p className="muted">Share privately so the other participant can review this exact preparation.</p>}
+      {draft.authorizationToken && draft.requiredSigners.length > 1 && nextSigner && canUseDraft && !submitted && <p className="muted">Share privately so the other participant can review this exact preparation.</p>}
       <div className="action-row">
-        {(remaining > 0 || submitted) && <button className="button secondary compact" onClick={() => {
+        {(canUseDraft || submitted) && <button className="button secondary compact" onClick={() => {
           const url = new URL(window.location.pathname, window.location.origin);
           url.searchParams.set("prepare", draft.bodyHash);
           if (draft.authorizationToken) url.hash = new URLSearchParams({ authorization: `${draft.depositId}.${draft.authorizationToken}` }).toString();
           void copy(url.toString());
         }}><Link2 size={16} /> Share preparation</button>}
-        {draft.authorizationToken && remaining > 0 && !submitted && <button className="button secondary compact" onClick={() => void copy(`${draft.bodyHash}.${draft.depositId}.${draft.authorizationToken}`)}><Clipboard size={16} /> Copy sharing code</button>}
+        {draft.authorizationToken && canUseDraft && !submitted && <button className="button secondary compact" onClick={() => void copy(`${draft.bodyHash}.${draft.depositId}.${draft.authorizationToken}`)}><Clipboard size={16} /> Copy sharing code</button>}
         {ownWitness && !localDemo && <button className="button secondary compact" onClick={() => void copy(JSON.stringify(ownWitness))}><Clipboard size={16} /> Copy my witness</button>}
       </div>
       {copiedValue}
       {!draft.authorizationToken && !localDemo && !submitted && <form className="witness-import" onSubmit={(event) => { event.preventDefault(); void task(async () => {
-        if (!remaining) throw new Error("The preparation expired.");
+        if (!canUseDraft) throw new Error("This preparation is unavailable for importing witnesses.");
         const witness = validateWitness(draft, JSON.parse(imported)); setWitnesses((existing) => ({ ...existing, [witness.keyHash]: witness })); setImported("");
-      }); }}><label>Import participant witness<textarea value={imported} onChange={(event) => setImported(event.target.value)} maxLength={17_000} rows={2} /></label><button className="button secondary compact" disabled={!imported || !remaining}>Import witness</button></form>}
+      }); }}><label>Import participant witness<textarea value={imported} onChange={(event) => setImported(event.target.value)} maxLength={17_000} rows={2} /></label><button className="button secondary compact" disabled={!imported || !canUseDraft}>Import witness</button></form>}
       <details className="technical"><summary>Inspect transaction</summary><dl>
         <dt>Body hash</dt><dd>{draft.bodyHash}</dd><dt>Deposit reference</dt><dd>{referenceValue("preparation deposit reference", draft.depositId)}</dd>
         <dt>Current escrow UTxO</dt><dd>{draft.currentRef ? referenceValue("preparation escrow UTxO", draft.currentRef) : "Funding"}</dd>
@@ -577,8 +594,9 @@ export function App({ client, demo }: { client: Client; demo?: DemoAdapter }) {
       {submitted && <p className={`message ${tx?.status === "confirmed" ? "success" : tx?.status === "invalid" ? "error" : ""}`} role="status">{tx ? confirmationText(tx) : "Checking transaction confirmation…"}</p>}
       <div className="form-footer review-footer">
         {tx?.status === "confirmed" ? <button className="button primary" onClick={openConfirmed}>View confirmed deposit <ArrowRight size={17} /></button> : <>
-          <button className="button secondary" disabled={busy || !canSign || ownSigned || !remaining || !networkOkay || submitted} onClick={sign}>{ownSigned ? "Signed" : busy ? "Working…" : "Sign transaction"}</button>
-          <button className="button primary" disabled={busy || !canSubmit || !remaining || !networkOkay || Boolean(submitted && tx?.status !== "unconfirmed")} onClick={submit}>Submit transaction</button>
+          <button className="button secondary" disabled={busy || !canSign || ownSigned || !canUseDraft || !networkOkay || submitted} onClick={sign}>{ownSigned ? "Signed" : busy ? "Working…" : "Sign transaction"}</button>
+          <button className="button primary" disabled={busy || !canSubmit || !canUseDraft || !networkOkay || Boolean(submitted && tx?.status !== "unconfirmed")} onClick={submit}>Submit transaction</button>
+          {!submitted && !draftProblem && remaining === null && <button className="button secondary" disabled={busy || !networkOkay} onClick={checkTiming}>Check timing</button>}
           {needsRecovery && recovery === "available" && <button className="button primary" disabled={busy || !networkOkay} onClick={prepareAgain}>Prepare again</button>}
           {needsRecovery && recovery === "retry" && <button className="button secondary" onClick={() => setRecoveryAttempt((value) => value + 1)}>Check again</button>}
         </>}

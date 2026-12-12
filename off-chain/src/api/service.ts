@@ -52,6 +52,10 @@ function stale(message = "The inputs have changed. Refresh the deposit or payer 
   return new ApiError(409, "STALE_PLAN", message);
 }
 
+function expired() {
+  return new ApiError(409, "PREPARATION_EXPIRED", "This preparation expired. Prepare a new body and collect new signatures.");
+}
+
 function buildFailure(error: unknown): never {
   if (error instanceof ApiError) throw error;
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -168,7 +172,7 @@ export class EscrowService {
     const now = Date.now();
     const retained = this.plans.get(tx.txHash);
     if (retained) {
-      if (retained.expiresAt <= now) throw stale("The preparation expired. Wait for the chain tip to advance and prepare a new body.");
+      if (retained.expiresAt <= now) throw expired();
       return retained.draft;
     }
     const draft: Preparation = {
@@ -186,10 +190,10 @@ export class EscrowService {
     return { ...draft, authorizationToken: token };
   }
 
-  preparation(hash: string): Preparation {
+  async preparation(hash: string): Promise<Preparation> {
     const plan = this.plans.get(hash);
     if (!plan) throw new ApiError(404, "PLAN_NOT_FOUND", "This preparation is unavailable. Ask the payer to prepare a fresh transaction.");
-    if (plan.expiresAt <= Date.now()) throw stale("This preparation expired. Prepare a new body and collect new signatures.");
+    await this.assertLive(plan);
     return plan.draft;
   }
 
@@ -211,11 +215,11 @@ export class EscrowService {
   async authorization(hash: string, access: AuthorizationRequest): Promise<AuthorizationProgress> {
     const plan = this.authorized(hash, access);
     if (access.witnessSet !== undefined) {
-      if (plan.sent || plan.delivery || plan.expiresAt <= Date.now() || (await this.chain.tip()).slot >= plan.draft.validity.invalidHereafter) {
-        throw stale("This preparation no longer accepts signatures. Check the deposit before preparing again.");
-      }
+      if (plan.sent || plan.delivery) throw stale("This preparation is already being submitted.");
+      await this.assertLive(plan);
       const { keyHash, witnessSet } = this.verifyPartialWitness(plan, access.witnessSet);
-      if (plan.sent || plan.delivery || plan.expiresAt <= Date.now()) throw stale();
+      if (plan.sent || plan.delivery) throw stale("This preparation is already being submitted.");
+      if (plan.expiresAt <= Date.now()) throw expired();
       plan.witnesses.set(keyHash, witnessSet);
     }
     return { preparation: plan.draft, signedKeys: [...plan.witnesses.keys()], phase: plan.sent || plan.delivery ? "submitted" : plan.expiresAt <= Date.now() ? "expired" : "collecting" };
@@ -241,7 +245,7 @@ export class EscrowService {
   async submit(body: SubmissionBody): Promise<Submission> {
     const plan = body.authorization ? this.authorized(body.bodyHash, body.authorization) : this.plans.get(body.bodyHash);
     if (!plan) throw new ApiError(404, "PLAN_NOT_FOUND", "Only a transaction prepared by this API can be submitted here.");
-    if (!plan.sent && plan.expiresAt <= Date.now()) throw stale("This preparation expired. Prepare a new body and collect new signatures.");
+    if (!plan.sent && plan.expiresAt <= Date.now()) throw expired();
     const witnesses = body.authorization ? [...plan.witnesses.values()] : body.witnessSets ?? [];
     if (!witnesses.length) throw new ApiError(422, "MISSING_SIGNATURES", "Collect witnesses from every required signer before submitting.");
     const tx = await this.builder.restore(plan.tx.toJSON());
@@ -271,13 +275,7 @@ export class EscrowService {
     const { draft } = plan;
     const indexed = await this.chain.transaction(tx.txHash);
     if (indexed && !indexed.valid) throw new ApiError(422, "INVALID_TRANSACTION", "The indexer reports this transaction as invalid.");
-    if (!indexed) {
-      const [tip, wallet] = await Promise.all([this.chain.tip(), this.chain.fetchAddressUTxOs(draft.payer)]);
-      if (tip.slot >= draft.validity.invalidHereafter) throw stale("This transaction's validity interval has ended.");
-      const liveWallet = new Set(wallet.map(({ input }) => formatRef(input)));
-      if ([...draft.payerInputs, ...(draft.collateral?.inputs ?? [])].some((reference) => !liveWallet.has(reference))) throw stale();
-      if (draft.currentRef && (await this.lineage.lookup(draft.depositId)).currentRef !== draft.currentRef) throw stale();
-    }
+    if (!indexed) await this.assertLive(plan);
     // Record the origin before broadcast so an acknowledged or ambiguous delivery survives restart.
     if (draft.operation === "fund") this.origins.register(draft.depositId, draft.validity.invalidHereafter);
     if (indexed) return { hash: tx.txHash, status: "confirmed", duplicate: true };
@@ -289,5 +287,16 @@ export class EscrowService {
       throw chainUnavailable();
     }
     return { hash: tx.txHash, status: "submitted", duplicate: false };
+  }
+
+  private async assertLive(plan: Plan) {
+    if (plan.expiresAt <= Date.now()) throw expired();
+    const { draft } = plan;
+    const [tip, wallet] = await Promise.all([this.chain.tip(), this.chain.fetchAddressUTxOs(draft.payer)]);
+    if (tip.slot >= draft.validity.invalidHereafter) throw expired();
+    const liveWallet = new Set(wallet.map(({ input }) => formatRef(input)));
+    if ([...draft.payerInputs, ...(draft.collateral?.inputs ?? [])].some((reference) => !liveWallet.has(reference))) throw stale();
+    if (draft.currentRef && (await this.lineage.lookup(draft.depositId)).currentRef !== draft.currentRef) throw stale();
+    if (plan.expiresAt <= Date.now()) throw expired();
   }
 }
